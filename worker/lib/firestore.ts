@@ -12,6 +12,7 @@ import {
   type WishlistGameRecord,
 } from '../../shared/types.js';
 import { DEFAULT_MONTHLY_LINE_LIMIT, getCurrentMonthKey } from '../../shared/quota.js';
+import { stripUndefined } from '../../shared/firestore-clean.js';
 
 let dbInstance: Firestore | null = null;
 
@@ -26,6 +27,8 @@ export const getAdminDb = (): Firestore => {
     initializeApp({ credential: cert(parsed) });
   }
   dbInstance = getFirestore();
+  // 沒抓到的欄位（例如場地未公布）是 undefined，Firestore 預設會整筆拒絕寫入
+  dbInstance.settings({ ignoreUndefinedProperties: true });
   return dbInstance;
 };
 
@@ -162,13 +165,14 @@ export const upsertTrackedEvent = async (uid: string, event: TrackedEvent): Prom
     .doc(uid)
     .collection('notify_events')
     .doc(id)
-    .set(rest, { merge: true });
+    .set(stripUndefined(rest), { merge: true });
 };
 
 /** 只寫入有變動的欄位，避免蓋掉同時在跑的搶票提醒排程剛寫入的提醒旗標 */
 export const patchTrackedEvent = async (uid: string, id: string, patch: Partial<TrackedEvent>): Promise<void> => {
-  const { id: _ignored, ...rest } = patch;
+  const { id: _ignored, ...raw } = patch;
   void _ignored;
+  const rest = stripUndefined(raw);
   if (Object.keys(rest).length === 0) return;
   const db = getAdminDb();
   await db.collection('users').doc(uid).collection('notify_events').doc(id).set(rest, { merge: true });
