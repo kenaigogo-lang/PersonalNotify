@@ -1,11 +1,18 @@
 import type { TrackedArtist } from '../../shared/types.js';
 import { isExcludedByArtistKeywords, simpleStableHash } from '../../shared/events.js';
+import {
+  EXPO_LINEUP_QUERY,
+  findArtistMentions,
+  htmlToPlainText,
+  isRecentArticle,
+  resolveNewsLink,
+} from '../../shared/expo-lineup.js';
 
 export interface CandidateArticle {
   hash: string;
   artistId: string;
   artistName: string;
-  source: 'google_news' | 'kktix' | 'official_site';
+  source: 'google_news' | 'kktix' | 'official_site' | 'expo_lineup';
   title: string;
   url: string;
   publishedAt?: string;
@@ -52,15 +59,23 @@ export const parseGoogleNewsRss = (
 const ENTERTAINER_EVENT_TERMS = '(演唱會 OR 見面會 OR 專場 OR 簽唱會 OR 音樂祭 OR 售票 OR 來台 OR 台北 OR 新北 OR 桃園)';
 const ATHLETE_EVENT_TERMS =
   '(比賽 OR 出賽 OR 公開賽 OR 錦標賽 OR 全運 OR 全大運 OR 代言 OR 出席 OR 見面會 OR 簽名會 OR 台北 OR 新北 OR 桃園)';
+const IDOL_EVENT_TERMS =
+  '(見面會 OR 簽名會 OR 握手會 OR 攝影會 OR 拍攝會 OR 紅人展 OR 成人展 OR TRE OR 代言 OR 一日店長 OR 快閃店 OR 聯名 OR 開幕 OR 出席 OR 記者會 OR 來台 OR 台北 OR 新北 OR 桃園)';
 
-/** Google News 搜尋字串：運動員用比賽／出席類關鍵字，其他類別用演唱會類關鍵字 */
+const eventTermsFor = (category: TrackedArtist['category']): string => {
+  if (category === 'athlete') return ATHLETE_EVENT_TERMS;
+  if (category === 'idol') return IDOL_EVENT_TERMS;
+  return ENTERTAINER_EVENT_TERMS;
+};
+
+/** Google News 搜尋字串：運動員用比賽／出席類、偶像用簽名會／展覽／代言類，其他類別用演唱會類關鍵字 */
 export const buildGoogleNewsQuery = (artist: Pick<TrackedArtist, 'name' | 'aliases' | 'category'>): string => {
   const names = [artist.name, ...artist.aliases.slice(0, 2)]
     .map((n) => n.trim())
     .filter(Boolean)
     .map((n) => `"${n}"`);
   const nameQuery = names.length > 1 ? `(${names.join(' OR ')})` : names[0];
-  const eventTerms = artist.category === 'athlete' ? ATHLETE_EVENT_TERMS : ENTERTAINER_EVENT_TERMS;
+  const eventTerms = eventTermsFor(artist.category);
   return `${nameQuery} ${eventTerms} when:14d`;
 };
 
@@ -219,4 +234,116 @@ export const collectArtistCandidates = async (artist: TrackedArtist): Promise<Ca
     if (!dedup.has(item.hash)) dedup.set(item.hash, item);
   }
   return Array.from(dedup.values());
+};
+
+const FETCH_HEADERS = {
+  'user-agent': 'Mozilla/5.0 (compatible; PersonalNotifyBot/1.0)',
+  'accept-language': 'zh-TW,zh;q=0.9,en;q=0.8',
+};
+
+const fetchRss = async (url: string) => {
+  try {
+    const res = await fetch(url, { headers: FETCH_HEADERS, signal: AbortSignal.timeout(12_000) });
+    if (!res.ok) {
+      console.warn(`[expo] RSS HTTP ${res.status}：${new URL(url).hostname}`);
+      return [];
+    }
+    return parseGoogleNewsRss(await res.text());
+  } catch (err) {
+    console.warn(`[expo] RSS 讀取失敗：${new URL(url).hostname} ${(err as Error).message}`);
+    return [];
+  }
+};
+
+export interface ExpoLineupStats {
+  rssItems: number;
+  articlesRead: number;
+  articleFailures: number;
+  mentions: number;
+}
+
+/**
+ * 來源 4（只給偶像類別）：每輪搜尋一次紅人展／成人展名單新聞，
+ * 讀新聞全文找出提到哪幾位追蹤中的偶像，標題沒寫她名字也抓得到。
+ * Bing 新聞 RSS 的連結可以直接連到原文，Google News RSS 的連結不行，所以全文只讀 Bing 的；
+ * Google News 的結果只比對標題和摘要。失敗一律略過，不影響其他來源。
+ */
+export const fetchExpoLineupCandidates = async (
+  idols: TrackedArtist[],
+  options: { maxArticles?: number; nowMs?: number } = {}
+): Promise<{ byArtist: Map<string, CandidateArticle[]>; stats: ExpoLineupStats }> => {
+  const byArtist = new Map<string, CandidateArticle[]>();
+  const stats: ExpoLineupStats = { rssItems: 0, articlesRead: 0, articleFailures: 0, mentions: 0 };
+  if (idols.length === 0) return { byArtist, stats };
+
+  const nowMs = options.nowMs ?? Date.now();
+  const maxArticles = options.maxArticles ?? 10;
+  const targets = idols.map((a) => ({ id: a.id, name: a.name, aliases: a.aliases }));
+  const artistById = new Map(idols.map((a) => [a.id, a]));
+
+  const add = (artistId: string, item: Omit<CandidateArticle, 'hash' | 'artistId' | 'artistName' | 'source'>) => {
+    const artist = artistById.get(artistId);
+    if (!artist) return;
+    if (isExcludedByArtistKeywords(`${item.title} ${item.snippet || ''}`, artist.excludeKeywords)) return;
+    const list = byArtist.get(artistId) || [];
+    const hash = `expo_${simpleStableHash(`${artistId}|${item.url}`)}`;
+    if (list.some((c) => c.hash === hash)) return;
+    list.push({ ...item, hash, artistId, artistName: artist.name, source: 'expo_lineup' });
+    byArtist.set(artistId, list);
+    stats.mentions++;
+  };
+
+  const q = encodeURIComponent(EXPO_LINEUP_QUERY);
+  const [bingItems, googleItems] = await Promise.all([
+    fetchRss(`https://www.bing.com/news/search?q=${q}&format=rss&setlang=zh-TW&cc=TW&mkt=zh-TW`),
+    fetchRss(`https://news.google.com/rss/search?q=${encodeURIComponent(`${EXPO_LINEUP_QUERY} when:30d`)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant`),
+  ]);
+  stats.rssItems = bingItems.length + googleItems.length;
+
+  // Google News：只看標題與摘要
+  for (const item of googleItems) {
+    if (!isRecentArticle(item.pubDate, nowMs)) continue;
+    const text = `${item.title} ${item.description || ''}`;
+    for (const m of findArtistMentions(text, targets)) {
+      add(m.artistId, {
+        title: item.title,
+        url: item.link,
+        publishedAt: item.pubDate,
+        snippet: `展覽名單相關報導：${m.excerpt}`,
+      });
+    }
+  }
+
+  // Bing：讀原文全文
+  const seenUrls = new Set<string>();
+  const recentBing = bingItems.filter((item) => isRecentArticle(item.pubDate, nowMs));
+  for (const item of recentBing) {
+    if (stats.articlesRead + stats.articleFailures >= maxArticles) break;
+    const url = resolveNewsLink(item.link);
+    if (!url || seenUrls.has(url)) continue;
+    seenUrls.add(url);
+
+    let bodyText = '';
+    try {
+      const res = await fetch(url, { headers: FETCH_HEADERS, signal: AbortSignal.timeout(10_000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      bodyText = htmlToPlainText(await res.text());
+      stats.articlesRead++;
+    } catch (err) {
+      stats.articleFailures++;
+      console.warn(`[expo] 讀取全文失敗：${new URL(url).hostname} ${(err as Error).message}`);
+    }
+
+    const text = `${item.title} ${item.description || ''} ${bodyText}`;
+    for (const m of findArtistMentions(text, targets)) {
+      add(m.artistId, {
+        title: item.title,
+        url,
+        publishedAt: item.pubDate,
+        snippet: `展覽名單相關報導（全文提到${m.matched}）：${m.excerpt}`,
+      });
+    }
+  }
+
+  return { byArtist, stats };
 };

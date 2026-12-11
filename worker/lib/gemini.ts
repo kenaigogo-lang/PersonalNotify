@@ -53,21 +53,32 @@ export const filterAndExtractNorthernEvents = async (
   }));
 
   const isAthlete = artist.category === 'athlete';
+  const isIdol = artist.category === 'idol';
   const categoryText = isAthlete
     ? `運動員${artist.sport ? `（項目：${artist.sport}）` : ''}`
-    : artist.category;
+    : isIdol
+      ? '偶像（以簽名會、展覽、代言出席為主的藝人）'
+      : artist.category;
   const sameNameHint = isAthlete
     ? '例如運動員與同名的政治人物、企業人士或其他項目的選手是不同人'
-    : '例如日本歌手 LiSA 絕對不是 BLACKPINK 的 Lisa';
+    : isIdol
+      ? '例如名字相近的其他藝人、同名的一般人是不同人；文章只是列出多人名單時，要確認名單裡真的有她'
+      : '例如日本歌手 LiSA 絕對不是 BLACKPINK 的 Lisa';
   const eventCriteria = isAthlete
     ? `是「現場能見到本人」的實體活動：國內比賽（可到場觀賽的賽事，例如公開賽、錦標賽、全運會、全大運、聯賽、邀請賽），或代言／品牌出席活動、見面會、簽名會、公開記者會、其他公開活動。排除：賽後成績報導（比賽已結束）、在國外舉行的比賽（亞運、奧運、世錦賽、海外邀請賽等）、訓練／移地訓練／備戰日常、傷勢近況、純訪談、純線上直播。`
-    : `是「現場能見到本人」的實體線下活動（演唱會、專場、見面會、簽唱會、音樂祭、電影映後見面會、實體活動嘉賓）。排除：新歌發行、MV、專輯宣傳、純訪談、純線上直播、已結束的回顧報導。`;
+    : isIdol
+      ? `是「現場能見到本人」的實體活動：展覽出席（例如台北國際紅人展、成人展 TRE、動漫展、電玩展）、簽名會、握手會、見面會、攝影會／拍攝會、代言記者會或品牌出席活動、一日店長、快閃店站台、聯名商品活動、店面開幕活動、其他公開出席活動。排除：只宣布代言或推出廣告而沒有本人到場、新作品或寫真發行、社群發文、純訪談、純線上直播、已結束的回顧報導。`
+      : `是「現場能見到本人」的實體線下活動（演唱會、專場、見面會、簽唱會、音樂祭、電影映後見面會、實體活動嘉賓）。排除：新歌發行、MV、專輯宣傳、純訪談、純線上直播、已結束的回顧報導。`;
   const eventTypeHint = isAthlete
     ? 'competition（比賽）| appearance（代言、出席、記者會）| fanmeeting（見面會、簽名會）| other'
-    : 'concert | fanmeeting | festival | other';
+    : isIdol
+      ? 'appearance（展覽出席、代言、一日店長、快閃店、開幕、記者會）| fanmeeting（見面會、簽名會、握手會、攝影會）| other'
+      : 'concert | fanmeeting | festival | other';
   const summaryHint = isAthlete
     ? '1到2句繁體中文重點摘要（包含賽事或活動名稱、比賽或出席日期時間、是否需要購票）'
-    : '1到2句繁體中文重點摘要（包含票價或搶票重點）';
+    : isIdol
+      ? '1到2句繁體中文重點摘要（包含活動名稱、出席日期時間、是否需要購票或排隊、票價）'
+      : '1到2句繁體中文重點摘要（包含票價或搶票重點）';
 
   const prompt = `你是一個精準的台灣活動監控助理。今天台灣日期是 ${todayTw}。
 目標追蹤人物：${artist.name}（類型：${categoryText}${artist.description ? `；簡介：${artist.description}` : ''}；別名：${artist.aliases.join('、') || '無'}；必須排除的同名人物/關鍵字：${artist.excludeKeywords.join('、') || '無'}）。
@@ -89,7 +100,7 @@ export const filterAndExtractNorthernEvents = async (
       "venue": "場地名稱（未知則留空字串）",
       "eventDate": "YYYY-MM-DD（或日期區間，未知則留空字串）",
       "ticketSaleTime": "YYYY-MM-DDTHH:mm:00+08:00（若文章有明確開賣日期與時間請填 ISO 格式；未知請填 null）",
-      "ticketPlatform": "拓元 tixCraft / KKTIX / 遠大 Ticket Plus / 寬宏 / ibon / 年代 等（未知留空字串）",
+      "ticketPlatform": "拓元 tixCraft / KKTIX / 遠大 Ticket Plus / 寬宏 / ibon / 年代 / JKFace 等（未知留空字串）",
       "summary": "${summaryHint}"
     }
   ]

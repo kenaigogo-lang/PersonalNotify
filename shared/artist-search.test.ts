@@ -148,3 +148,19 @@ describe('inferArtistCategory for athletes', () => {
     expect(inferArtistCategory({ description: '台灣女演員' })).toBe('actor');
   });
 });
+
+describe('inferArtistCategory for idols', () => {
+  it('puts AV actresses and gravure idols in the idol category', () => {
+    expect(inferArtistCategory({ description: '日本AV女優' })).toBe('idol');
+    expect(inferArtistCategory({ description: '日本AV女優、歌手' })).toBe('idol');
+    expect(inferArtistCategory({ description: '日本AV女優、寫真偶像' })).toBe('idol');
+    expect(inferArtistCategory({ description: 'Japanese pornographic actress' })).toBe('idol');
+    expect(inferArtistCategory({ description: '', extract: '本庄鈴是日本的AV女優。' })).toBe('idol');
+  });
+
+  it('keeps ordinary singers, actors and voice actors where they were', () => {
+    expect(inferArtistCategory({ description: '日本女歌手' })).toBe('singer');
+    expect(inferArtistCategory({ description: '日本聲優' })).toBe('actor');
+    expect(inferArtistCategory({ description: '台灣女演員', extract: '曾被稱為網紅' })).toBe('actor');
+  });
+});

@@ -15,7 +15,7 @@ import {
 import { filterAndExtractNorthernEvents, GeminiUnavailableError } from './lib/gemini.js';
 import { sendLineWithQuota } from './lib/line-push.js';
 import { runWithFailureAlert } from './lib/run-guard.js';
-import { collectArtistCandidates } from './sources/concerts.js';
+import { collectArtistCandidates, fetchExpoLineupCandidates, type CandidateArticle } from './sources/concerts.js';
 
 const main = async () => {
   const uid = process.env.TARGET_FIREBASE_UID;
@@ -60,9 +60,26 @@ const main = async () => {
   let lastGeminiError = '';
   let artistFailures = 0;
 
+  // 偶像類別：每輪搜一次紅人展／成人展名單新聞，讀全文找出提到誰（標題沒寫她名字也抓得到）
+  const idolArtists = activeArtists.filter((a) => a.category === 'idol');
+  let expoByArtist = new Map<string, CandidateArticle[]>();
+  if (idolArtists.length > 0) {
+    try {
+      const expo = await fetchExpoLineupCandidates(idolArtists);
+      expoByArtist = expo.byArtist;
+      console.log(
+        `[run-events] 展覽名單搜尋：新聞 ${expo.stats.rssItems} 則，讀全文 ${expo.stats.articlesRead} 篇（失敗 ${expo.stats.articleFailures}），提到追蹤偶像 ${expo.stats.mentions} 次`
+      );
+    } catch (err) {
+      console.warn('[run-events] 展覽名單搜尋失敗，略過：', err);
+    }
+  }
+
   for (const artist of activeArtists) {
     try {
-      const candidates = await collectArtistCandidates(artist);
+      const own = await collectArtistCandidates(artist);
+      const expoExtra = (expoByArtist.get(artist.id) || []).filter((c) => !own.some((o) => o.url === c.url));
+      const candidates = [...own, ...expoExtra];
       const freshCandidates = candidates.filter((c) => !seenArticles.has(c.hash));
       // 還留在來源上的舊文章刷新時間，30 天內不會再送 Gemini
       for (const c of candidates) {
@@ -73,7 +90,7 @@ const main = async () => {
       }
 
       console.log(
-        `[run-events] ${artist.name}: 蒐集 ${candidates.length} 筆，未審查新文章 ${freshCandidates.length} 筆`
+        `[run-events] ${artist.name}: 蒐集 ${candidates.length} 筆${expoExtra.length > 0 ? `（含展覽名單 ${expoExtra.length} 筆）` : ''}，未審查新文章 ${freshCandidates.length} 筆`
       );
 
       if (freshCandidates.length === 0) continue;

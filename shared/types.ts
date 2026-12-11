@@ -125,7 +125,8 @@ export interface WishlistGameRecord {
   updatedAt?: number;
 }
 
-export type ArtistCategory = 'singer' | 'actor' | 'group' | 'athlete';
+/** idol：偶像／寫真偶像／AV 女優等以簽名會、展覽、代言出席為主的藝人 */
+export type ArtistCategory = 'singer' | 'actor' | 'group' | 'athlete' | 'idol';
 
 export interface TrackedArtist {
   id: string;

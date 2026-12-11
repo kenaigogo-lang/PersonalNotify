@@ -26,6 +26,7 @@ const CATEGORY_LABEL: Record<ArtistCategory, string> = {
   actor: '演員',
   group: '團體',
   athlete: '運動員',
+  idol: '偶像',
 };
 
 const EVENT_TYPE_LABEL: Record<EventType, string> = {
@@ -564,6 +565,7 @@ export function ArtistsPage({
                     <option value="actor">演員</option>
                     <option value="group">團體</option>
                     <option value="athlete">運動員</option>
+                    <option value="idol">偶像</option>
                   </select>
                 </div>
               </div>

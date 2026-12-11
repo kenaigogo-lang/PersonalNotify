@@ -39,4 +39,13 @@ describe('buildGoogleNewsQuery', () => {
     expect(q).toContain('演唱會');
     expect(q).not.toContain('公開賽');
   });
+
+  it('uses signing, expo and endorsement words for idols', () => {
+    const q = buildGoogleNewsQuery({ name: '河北彩花', aliases: ['Saika Kawakita'], category: 'idol' });
+    expect(q).toContain('("河北彩花" OR "Saika Kawakita")');
+    for (const term of ['簽名會', '紅人展', '成人展', '代言', '一日店長', '快閃店', '開幕']) {
+      expect(q).toContain(term);
+    }
+    expect(q).not.toContain('演唱會');
+  });
 });
