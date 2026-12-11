@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildEventDedupKey,
+  evaluateEventDayReminder,
+  evaluateEventReminder,
   evaluateSaleReminder,
+  parseEventStartDate,
   isExcludedByArtistKeywords,
   isNorthernTaiwanLocation,
 } from './events.js';
@@ -99,5 +102,60 @@ describe('buildEventDedupKey', () => {
     const a = buildEventDedupKey('art_1', 'Aimer 2026 台北演唱會！', '2026-12-20');
     const b = buildEventDedupKey('art_1', 'Aimer 2026 台北演唱會', '2026-12-20');
     expect(a).toBe(b);
+  });
+});
+
+describe('athlete venues', () => {
+  it('treats Northern sports venues and districts as Northern Taiwan', () => {
+    expect(isNorthernTaiwanLocation('', '新莊田徑場')).toBe(true);
+    expect(isNorthernTaiwanLocation('', '臺北田徑場')).toBe(true);
+    expect(isNorthernTaiwanLocation('', '板橋第一運動場')).toBe(true);
+    expect(isNorthernTaiwanLocation('', '高雄國家體育場')).toBe(false);
+  });
+});
+
+describe('parseEventStartDate', () => {
+  it('reads the first date from common formats and ranges', () => {
+    expect(parseEventStartDate('2027-06-12')).toBe('2027-06-12');
+    expect(parseEventStartDate('2027/6/5')).toBe('2027-06-05');
+    expect(parseEventStartDate('2027年6月12日至14日')).toBe('2027-06-12');
+    expect(parseEventStartDate('2027-06-12 ~ 2027-06-14')).toBe('2027-06-12');
+    expect(parseEventStartDate('六月中旬')).toBeNull();
+    expect(parseEventStartDate(undefined)).toBeNull();
+  });
+});
+
+describe('evaluateEventDayReminder', () => {
+  const base = { eventDate: '2027-06-12', notifiedBefore1d: false, dismissed: false };
+  const tw = (s: string) => Date.parse(`${s}+08:00`);
+
+  it('reminds from 9am the day before, then on the day until noon', () => {
+    expect(evaluateEventDayReminder(base, tw('2027-06-11T08:30:00'))).toBeNull();
+    expect(evaluateEventDayReminder(base, tw('2027-06-11T09:00:00'))).toBe('event_tomorrow');
+    expect(evaluateEventDayReminder(base, tw('2027-06-11T23:30:00'))).toBe('event_tomorrow');
+    expect(evaluateEventDayReminder(base, tw('2027-06-12T08:00:00'))).toBe('event_today');
+    expect(evaluateEventDayReminder(base, tw('2027-06-12T12:30:00'))).toBeNull();
+  });
+
+  it('skips ticketed, already reminded, dismissed or undated events', () => {
+    const now = tw('2027-06-11T10:00:00');
+    expect(evaluateEventDayReminder({ ...base, ticketSaleTime: '2027-05-01T12:00:00+08:00' }, now)).toBeNull();
+    expect(evaluateEventDayReminder({ ...base, notifiedBefore1d: true }, now)).toBeNull();
+    expect(evaluateEventDayReminder({ ...base, dismissed: true }, now)).toBeNull();
+    expect(evaluateEventDayReminder({ ...base, eventDate: '' }, now)).toBeNull();
+  });
+
+  it('prefers the ticket sale reminder when a sale time exists', () => {
+    const ev = {
+      eventDate: '2027-06-12',
+      ticketSaleTime: '2027-05-01T12:00:00+08:00',
+      notifiedBefore1d: false,
+      notifiedBefore1h: false,
+      dismissed: false,
+    };
+    expect(evaluateEventReminder(ev, tw('2027-04-30T13:00:00'))).toBe('before_1d');
+    expect(evaluateEventReminder({ ...ev, ticketSaleTime: undefined }, tw('2027-06-11T10:00:00'))).toBe(
+      'event_tomorrow'
+    );
   });
 });

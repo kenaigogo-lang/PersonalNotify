@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseGoogleNewsRss } from './concerts.js';
+import { buildGoogleNewsQuery, parseGoogleNewsRss } from './concerts.js';
 
 describe('parseGoogleNewsRss', () => {
   it('parses Google News RSS items and strips HTML / CDATA cleanly', () => {
@@ -19,5 +19,24 @@ describe('parseGoogleNewsRss', () => {
     expect(items[0].link).toBe('https://news.google.com/rss/articles/abc123');
     expect(items[0].description).toContain('拓元開賣');
     expect(items[0].description).not.toContain('<a');
+  });
+});
+
+describe('buildGoogleNewsQuery', () => {
+  it('uses competition and appearance words for athletes', () => {
+    const q = buildGoogleNewsQuery({ name: '張博雅', aliases: [], category: 'athlete' });
+    expect(q).toContain('"張博雅"');
+    expect(q).toContain('公開賽');
+    expect(q).toContain('全大運');
+    expect(q).toContain('代言');
+    expect(q).not.toContain('演唱會');
+    expect(q.endsWith('when:14d')).toBe(true);
+  });
+
+  it('keeps concert words for singers', () => {
+    const q = buildGoogleNewsQuery({ name: 'Aimer', aliases: ['エメ'], category: 'singer' });
+    expect(q).toContain('("Aimer" OR "エメ")');
+    expect(q).toContain('演唱會');
+    expect(q).not.toContain('公開賽');
   });
 });

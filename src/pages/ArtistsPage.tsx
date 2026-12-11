@@ -25,12 +25,15 @@ const CATEGORY_LABEL: Record<ArtistCategory, string> = {
   singer: '歌手',
   actor: '演員',
   group: '團體',
+  athlete: '運動員',
 };
 
 const EVENT_TYPE_LABEL: Record<EventType, string> = {
   concert: '演唱會',
   fanmeeting: '見面會',
   festival: '音樂祭',
+  competition: '比賽',
+  appearance: '出席活動',
   other: '實體活動',
 };
 
@@ -74,6 +77,7 @@ export function ArtistsPage({
   const [aliasesText, setAliasesText] = useState('');
   const [excludeText, setExcludeText] = useState('');
   const [officialNewsUrl, setOfficialNewsUrl] = useState('');
+  const [sport, setSport] = useState('');
   const [imageUrl, setImageUrl] = useState('');
   const [description, setDescription] = useState('');
 
@@ -101,6 +105,7 @@ export function ArtistsPage({
     setAliasesText('');
     setExcludeText('');
     setOfficialNewsUrl('');
+    setSport('');
     setImageUrl('');
     setDescription('');
     setShowAdvancedForm(false);
@@ -122,6 +127,7 @@ export function ArtistsPage({
     setAliasesText(art.aliases.join(', '));
     setExcludeText(art.excludeKeywords.join(', '));
     setOfficialNewsUrl(art.officialNewsUrl || '');
+    setSport(art.sport || '');
     setImageUrl(art.imageUrl || '');
     setDescription(art.description || '');
     setShowAdvancedForm(true);
@@ -233,6 +239,7 @@ export function ArtistsPage({
       const cleanUrl = officialNewsUrl.trim();
       const cleanImg = imageUrl.trim();
       const cleanDesc = description.trim();
+      const cleanSport = category === 'athlete' ? sport.trim() : '';
       const artist: TrackedArtist = {
         id: existing ? existing.id : createDocId('artist'),
         name: name.trim(),
@@ -246,6 +253,7 @@ export function ArtistsPage({
           .map((s) => s.trim())
           .filter(Boolean),
         ...(cleanUrl ? { officialNewsUrl: cleanUrl } : {}),
+        ...(cleanSport ? { sport: cleanSport } : {}),
         ...(cleanImg ? { imageUrl: cleanImg } : {}),
         ...(cleanDesc ? { description: cleanDesc } : {}),
         enabled: existing ? existing.enabled : true,
@@ -318,7 +326,9 @@ export function ArtistsPage({
         ...(ticketSaleTime ? { ticketSaleTime } : {}),
         ...(evPlatform.trim() ? { ticketPlatform: evPlatform.trim() } : {}),
         sourceUrl: evUrl.trim() || 'https://personalnotify.vercel.app/',
-        summary: '手動登錄的台灣北部活動，系統將於開賣前 24 小時與前 1 小時自動發送 LINE 搶票提醒。',
+        summary: ticketSaleTime
+          ? '手動登錄的台灣北部活動，系統將於開賣前 24 小時與前 1 小時自動發送 LINE 搶票提醒。'
+          : '手動登錄的台灣北部活動，系統將於活動前一天自動發送 LINE 提醒。',
         notifiedNew: true,
         notifiedBefore1d: false,
         notifiedBefore1h: false,
@@ -553,9 +563,23 @@ export function ArtistsPage({
                     <option value="singer">歌手</option>
                     <option value="actor">演員</option>
                     <option value="group">團體</option>
+                    <option value="athlete">運動員</option>
                   </select>
                 </div>
               </div>
+
+              {category === 'athlete' && (
+                <div className="pn-field" style={{ maxWidth: 220 }}>
+                  <label htmlFor="art-sport">項目（選填）</label>
+                  <input
+                    id="art-sport"
+                    className={ui.input}
+                    placeholder="例如：田徑 100 公尺跨欄"
+                    value={sport}
+                    onChange={(e) => setSport(e.target.value)}
+                  />
+                </div>
+              )}
 
               <div className="pn-field">
                 <label htmlFor="art-alias">別名 / 英文或日文名（選填，逗號分隔）</label>
@@ -638,6 +662,7 @@ export function ArtistsPage({
                 </div>
 
                 <div className="pn-meta">
+                  {art.sport && <div>項目：{art.sport}</div>}
                   {art.description && <div>簡介：{art.description}</div>}
                   {art.aliases.length > 0 && <div>別名：{art.aliases.join('、')}</div>}
                   {art.excludeKeywords.length > 0 && (
@@ -729,6 +754,8 @@ export function ArtistsPage({
                     <option value="concert">演唱會</option>
                     <option value="fanmeeting">見面會</option>
                     <option value="festival">音樂祭</option>
+                    <option value="competition">比賽</option>
+                    <option value="appearance">出席活動</option>
                     <option value="other">實體活動</option>
                   </select>
                 </div>

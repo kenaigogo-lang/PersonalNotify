@@ -106,4 +106,17 @@ describe('buildEventRemindersFlex', () => {
     expect(JSON.stringify(bubbles[0])).toContain('1 小時內開賣');
     expect(msg.altText).toContain('🚨 2 筆搶票提醒');
   });
+
+  it('labels event-day reminders as activity reminders', () => {
+    const single = buildEventRemindersFlex([{ event: sampleEvent, kind: 'event_tomorrow' }]);
+    expect(single.altText).toContain('明天就是活動日');
+    expect(JSON.stringify(single.contents)).toContain('活動提醒');
+
+    const other: TrackedEvent = { ...sampleEvent, id: 'ev_3', artistName: '張博雅', eventType: 'competition' };
+    const mixed = buildEventRemindersFlex([
+      { event: sampleEvent, kind: 'before_1d' },
+      { event: other, kind: 'event_today' },
+    ]);
+    expect(mixed.altText).toContain('2 筆活動提醒');
+  });
 });
