@@ -274,6 +274,8 @@ export const parsePsStoreNextDataPrice = (
   }
 };
 
+let loggedPsSample = false;
+
 /** 查詢單款 PS5 願望清單遊戲在台灣 PlayStation Store 的即時售價 */
 export const fetchPsStoreTwPrice = async (
   item: Pick<WishlistGameRecord, 'title' | 'externalIds' | 'currentStoreUrl'>
@@ -309,6 +311,15 @@ export const fetchPsStoreTwPrice = async (
           `NEXT_DATA=${/__NEXT_DATA__/.test(html)}，basePrice=${/basePrice/.test(html)}，` +
           `ld+json=${/application\/ld\+json/.test(html)}，price字樣=${/"price"\s*:/.test(html)}）`
       );
+      if (!loggedPsSample) {
+        loggedPsSample = true;
+        const i = html.indexOf('basePrice');
+        const scriptTags = (html.match(/<script[^>]*>/g) || []).filter((t) => /json/.test(t)).slice(0, 8);
+        console.warn(`[PS Store] 診斷樣本 script=${JSON.stringify(scriptTags)}`);
+        console.warn(`[PS Store] 診斷樣本 basePrice 附近=${JSON.stringify(html.slice(Math.max(0, i - 300), i + 400))}`);
+        const j = html.indexOf('ld+json');
+        console.warn(`[PS Store] 診斷樣本 ld+json=${JSON.stringify(html.slice(j, j + 600))}`);
+      }
     }
     return quote;
   } catch (err) {
