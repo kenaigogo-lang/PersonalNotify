@@ -27,9 +27,17 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
+
+      # 直接快取整個 node_modules：套件沒變時就跳過 npm ci（原本每次要花約 15 秒）
+      - name: Restore node_modules cache
+        id: deps-cache
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-node22-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
+        if: steps.deps-cache.outputs.cache-hit != 'true'
         run: npm ci
 
       - name: Run game sync & deal notification worker

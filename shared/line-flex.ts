@@ -596,6 +596,38 @@ export const buildEventReminderFlex = (
   };
 };
 
+/**
+ * 同一輪的多筆搶票提醒合成一則訊息（開賣前 1 小時的排前面）。
+ * 只有一筆時跟單筆卡片相同；多筆時用 Carousel，最多 10 張。
+ */
+export const buildEventRemindersFlex = (
+  reminders: Array<{ event: TrackedEvent; kind: 'before_1d' | 'before_1h' }>,
+  appBaseUrl?: string
+): LineFlexMessage => {
+  const sorted = [...reminders]
+    .sort((a, b) => Number(b.kind === 'before_1h') - Number(a.kind === 'before_1h'))
+    .slice(0, 10);
+  if (sorted.length === 1) return buildEventReminderFlex(sorted[0].event, sorted[0].kind, appBaseUrl);
+
+  const bubbles = sorted.map(({ event, kind }) => {
+    const isUrgent = kind === 'before_1h';
+    return buildEventBubble(
+      event,
+      isUrgent ? '#DC2626' : '#D97706',
+      isUrgent ? '🚨 1 小時內開賣！準備搶票' : '⏰ 明天開賣！搶票提前提醒',
+      `${event.artistName} 搶票提醒`,
+      appBaseUrl
+    );
+  });
+  const urgent = sorted.filter((r) => r.kind === 'before_1h').length;
+  const names = sorted.map((r) => r.event.artistName).slice(0, 3).join('、');
+  return {
+    type: 'flex',
+    altText: `${urgent > 0 ? '🚨' : '⏰'} ${sorted.length} 筆搶票提醒（${names}）`,
+    contents: { type: 'carousel', contents: bubbles },
+  };
+};
+
 /** 系統警報卡片（例如 PSN Refresh Token 即將到期或已過期提醒） */
 export const buildSystemAlertFlex = (
   title: string,

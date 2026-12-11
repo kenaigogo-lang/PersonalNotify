@@ -18,10 +18,13 @@
 - **Switch 友善擁有庫管理＋多區比價（TW / JP / HK / US / MX）**：
   - 支援線上搜尋補全封面、一鍵標記「已擁有／願望清單」、批次貼上多行匯入、貼上任天堂商店連結自動擷取 14 碼 NSUID。
   - 每日自動比對勾選區域的 eShop 價格並依即時匯率換算台幣，挑出最便宜區域推播並標註付款方式（台灣直刷／日美港墨點數卡）＋附 Deku Deals 史低曲線連結。
-- **GitHub Actions 定時排程**：
-  - [daily-games.yml](.github/workflows/daily-games.yml)：每日台灣時間 10:00 與 20:00 自動執行三平台同步、去重與特價推播。
-  - [monitor-events.yml](.github/workflows/monitor-events.yml)：每日台灣時間 09:00 / 13:00 / 17:00 / 21:00 掃描 Google News RSS + KKTIX + 藝人官網，經 Gemini 嚴格過濾「台灣北部（台北、新北、桃園、基隆、新竹）」可見本人之實體活動並即時推播。
-  - [sale-reminders.yml](.github/workflows/sale-reminders.yml)：每小時輕量檢查 Firestore，於開賣前 24 小時與前 1 小時自動發送 LINE 搶票警報。
+- **背景排程（cron-job.org 觸發 GitHub Actions）**：
+  - 三支背景程式都放在 GitHub Actions，但不靠 GitHub 內建的 `schedule`（常延遲或被略過），而是由 [cron-job.org](https://cron-job.org) 準時呼叫 GitHub API 的 `workflow_dispatch` 啟動。
+  - [daily-games.yml](.github/workflows/daily-games.yml)：每日台灣時間 10:00 與 20:00 執行三平台同步、去重與特價推播。
+  - [monitor-events.yml](.github/workflows/monitor-events.yml)：每日台灣時間 09:00 / 13:00 / 17:00 / 21:00 掃描 Google News RSS + KKTIX + 藝人官網，經 Gemini 過濾「台灣北部（台北、新北、桃園、基隆、新竹）」可見本人之實體活動並推播。已審查過的文章會記住 30 天，不會重複送 Gemini。
+  - [sale-reminders.yml](.github/workflows/sale-reminders.yml)：每小時檢查 Firestore，於開賣前 24 小時與前 1 小時發送 LINE 搶票警報；同一輪有多筆提醒時合併成一則推播。
+  - 三支 workflow 都會快取 `node_modules`，套件沒變時跳過 `npm ci`。
+  - 每支 workflow 都有 `dry_run` 選項，設成 `true` 只跑流程、不推播也不寫入狀態，方便手動測試。
 
 ## 快速部署與設定步驟
 
@@ -48,6 +51,22 @@
 | `STEAM_ID` | 你的 17 碼 Steam ID64（檔案遊戲詳情需設公開） |
 | `ITAD_API_KEY` | IsThereAnyDeal API Key（免費申請於 `isthereanydeal.com/apps/`，開啟精準史低判斷） |
 | `APP_BASE_URL` | 你的 Vercel 網址（例如 `https://personalnotify.vercel.app`），會附在 LINE 卡片按鈕上 |
+
+### 3. cron-job.org 排程設定
+
+GitHub 內建排程常延遲，所以改由 cron-job.org 準時觸發。每支 workflow 建一個 cron job：
+
+| 項目 | 設定 |
+| :--- | :--- |
+| URL | `https://api.github.com/repos/<owner>/<repo>/actions/workflows/<檔名>.yml/dispatches` |
+| Method | `POST` |
+| Headers | `Accept: application/vnd.github+json`、`Authorization: Bearer <token>`、`X-GitHub-Api-Version: 2022-11-28` |
+| Body | `{"ref":"main","inputs":{"dry_run":"false"}}` |
+| 時區 | Asia/Taipei，時間照上方「背景排程」各支的時段 |
+
+成功時 GitHub 回 `204 No Content`。
+
+**Token 建議**：用 GitHub 的 *Fine-grained personal access token*，只勾這個 repo，權限只開 **Actions: Read and write**（其他全部不給），並設到期日、到期前記得換新。這樣就算 token 外洩，也只能觸發這個 repo 的 workflow。
 
 ## 開發指令
 

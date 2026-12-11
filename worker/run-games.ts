@@ -12,6 +12,7 @@ import {
   upsertOwnedGamesBatch,
   upsertWishlistGamesBatch,
 } from './lib/firestore.js';
+import { mapWithConcurrency } from './lib/concurrency.js';
 import { sendLineWithQuota } from './lib/line-push.js';
 import { runWithFailureAlert } from './lib/run-guard.js';
 import {
@@ -410,14 +411,24 @@ const main = async () => {
 
   // 3B. PS5 / PSN 願望清單查價（台灣 PS Store）
   const psWishItems = allWishlistList.filter((w) => w.platform === 'PS' && !w.muted);
-  for (const item of psWishItems) {
-    const quote = await fetchPsStoreTwPrice(item);
+  // 同時查 3 款（每個查詢之間仍停 300ms），比一款一款查快約 3 倍
+  const psStartedAt = Date.now();
+  const psQuotes = await mapWithConcurrency(
+    psWishItems,
+    3,
+    (item) => fetchPsStoreTwPrice(item).catch(() => null),
+    300
+  );
+  console.log(
+    `[PS Store] 查價 ${psWishItems.length} 款，查到 ${psQuotes.filter(Boolean).length} 款，花 ${Math.round((Date.now() - psStartedAt) / 1000)} 秒`
+  );
+  for (const [index, item] of psWishItems.entries()) {
+    const quote = psQuotes[index];
     const freshFromPsn = psnFreshPriceIds.has(item.id) && typeof item.currentBestPriceTwd === 'number';
 
     if (!quote && !freshFromPsn) {
       // 不再沿用上次存下的價格，避免把過期的特價當成今天的特價
       handleFetchFailure(item, 'PS Store 沒有回傳價格');
-      await new Promise((r) => setTimeout(r, 300));
       continue;
     }
 
@@ -446,7 +457,6 @@ const main = async () => {
       },
       `https://store.playstation.com/zh-hant-tw/search/${encodeURIComponent(item.title)}`
     );
-    await new Promise((r) => setTimeout(r, 300));
   }
 
   // 3C. Switch 願望清單多區比價（TW / JP / HK / US / MX）

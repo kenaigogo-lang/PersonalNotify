@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildEventReminderFlex,
+  buildEventRemindersFlex,
   buildEventsNewFlex,
   buildGameDigestFlex,
   buildTestFlexMessage,
@@ -83,5 +84,26 @@ describe('LINE Flex Message builders', () => {
 
     const rem1h = buildEventReminderFlex(sampleEvent, 'before_1h');
     expect(rem1h.altText).toContain('1 小時內開賣');
+  });
+});
+
+describe('buildEventRemindersFlex', () => {
+  it('sends a single reminder as one bubble', () => {
+    const msg = buildEventRemindersFlex([{ event: sampleEvent, kind: 'before_1d' }]);
+    expect(msg.contents.type).toBe('bubble');
+  });
+
+  it('merges several reminders into one carousel with urgent ones first', () => {
+    const other: TrackedEvent = { ...sampleEvent, id: 'ev_2', artistName: 'YOASOBI' };
+    const msg = buildEventRemindersFlex([
+      { event: sampleEvent, kind: 'before_1d' },
+      { event: other, kind: 'before_1h' },
+    ]);
+    expect(msg.contents.type).toBe('carousel');
+    const bubbles = (msg.contents as { contents: unknown[] }).contents;
+    expect(bubbles).toHaveLength(2);
+    expect(JSON.stringify(bubbles[0])).toContain('YOASOBI');
+    expect(JSON.stringify(bubbles[0])).toContain('1 小時內開賣');
+    expect(msg.altText).toContain('🚨 2 筆搶票提醒');
   });
 });
