@@ -411,6 +411,14 @@ export function WishlistPage({
                           <span className="pn-badge ok">-{item.currentDiscountPercent}%</span>
                         )}
                         {item.muted && <span className="pn-badge warn">已靜音</span>}
+                        {typeof item.removedFromSourceAt === 'number' && (
+                          <span className="pn-badge warn">
+                            已從{item.source === 'psn' ? ' PSN ' : ' Steam '}願望清單移除，停止追蹤
+                          </span>
+                        )}
+                        {(item.priceFetchFailCount || 0) >= 3 && (
+                          <span className="pn-badge warn">連續 {item.priceFetchFailCount} 次查不到價格</span>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -453,6 +461,7 @@ export function WishlistPage({
                         提醒門檻：
                         {item.targetPriceTwd ? ` ≤ NT$${item.targetPriceTwd} 或` : ''} 折扣 ≥{' '}
                         {item.minDiscountPercent || defaultMinDiscount}%
+                        {typeof item.lastNotifiedPriceTwd === 'number' && '（這波特價已通知過）'}
                       </div>
                     </div>
                   </div>

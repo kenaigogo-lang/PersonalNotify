@@ -274,7 +274,7 @@ export function SettingsPage({
               checked={notifyOnHistoricalLow}
               onChange={(e) => setNotifyOnHistoricalLow(e.target.checked)}
             />
-            只要達到「🔥 歷史最低價（史低）」就自動納入當日特價彙整
+            特價彙整中把「🔥 史低」排在最前面（史低也要達到上方折扣門檻才會通知）
           </label>
         </div>
       </section>

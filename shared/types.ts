@@ -99,6 +99,12 @@ export interface WishlistGameRecord {
   lastCheckedAt?: number | null;
   lastNotifiedPriceTwd?: number | null;
   lastNotifiedAt?: number | null;
+  /** 上次通知時的折扣%，用來判斷這一波特價何時結束 */
+  lastNotifiedDiscountPercent?: number | null;
+  /** 連續查價失敗次數（成功即歸零） */
+  priceFetchFailCount?: number | null;
+  /** 已從 Steam／PSN 願望清單移除的時間；有值時停止查價與通知 */
+  removedFromSourceAt?: number | null;
   muted?: boolean;
   addedAt: number;
   updatedAt?: number;

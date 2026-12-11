@@ -1,16 +1,6 @@
-import {
-  isGameOwned,
-  normalizeGameTitle,
-  resolveLastNotifiedPriceAfterCheck,
-  shouldNotifyDeal,
-} from '../shared/dedup.js';
+import { isGameOwned, normalizeGameTitle } from '../shared/dedup.js';
 import { buildGameDigestFlex, buildSystemAlertFlex } from '../shared/line-flex.js';
-import type {
-  DealCardItem,
-  OwnedGameRecord,
-  PriceHistoryPoint,
-  WishlistGameRecord,
-} from '../shared/types.js';
+import type { DealCardItem, OwnedGameRecord, WishlistGameRecord } from '../shared/types.js';
 import {
   loadGameRankPlayedGames,
   loadNotifyConfig,
@@ -24,6 +14,14 @@ import {
 } from './lib/firestore.js';
 import { sendLineWithQuota } from './lib/line-push.js';
 import { runWithFailureAlert } from './lib/run-guard.js';
+import {
+  evaluateWishlistQuote,
+  markRemovedFromSource,
+  PRICE_FAIL_ALERT_THRESHOLD,
+  recordPriceFetchFailure,
+  sortDeals,
+  type WishlistQuote,
+} from './lib/wishlist-eval.js';
 import { fetchTwdFxRates } from './sources/fx.js';
 import {
   fetchPsnOwnedAndPlayed,
@@ -44,21 +42,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const todayTwDate = (): string => {
   const tw = new Date(Date.now() + 8 * 60 * 60 * 1000);
   return tw.toISOString().slice(0, 10);
-};
-
-const appendPriceHistory = (
-  existing: PriceHistoryPoint[] | undefined,
-  priceTwd: number,
-  discountPercent: number,
-  region = 'TW'
-): PriceHistoryPoint[] => {
-  const history = Array.isArray(existing) ? [...existing] : [];
-  const last = history[history.length - 1];
-  const date = todayTwDate();
-  if (!last || last.priceTwd !== priceTwd || last.discountPercent !== discountPercent || last.region !== region) {
-    history.push({ date, priceTwd, discountPercent, region });
-  }
-  return history.slice(-60);
 };
 
 const main = async () => {
@@ -91,6 +74,10 @@ const main = async () => {
   const ownedMap = new Map<string, OwnedGameRecord>(ownedGames.map((g) => [g.id, g]));
   const wishlistMap = new Map<string, WishlistGameRecord>(wishlistGames.map((g) => [g.id, g]));
   const newOwnedUpserts: OwnedGameRecord[] = [];
+  /** 因來源願望清單移除／加回而變動的紀錄（不會進入查價流程） */
+  const sourceRemovalUpserts: WishlistGameRecord[] = [];
+  /** 本輪 PSN GraphQL 有回傳新價格的願望清單項目 */
+  const psnFreshPriceIds = new Set<string>();
 
   // ── 1. Steam 公開同步（若維持私人檔案，這裡會安全略過並改查私人匯入的願望清單）──
   if (steamApiKey && steamId) {
@@ -145,6 +132,20 @@ const main = async () => {
       }
       if (steamWishlist.length > 0) {
         console.log(`[Steam] 願望清單掃描完成：總計 ${steamWishlist.length} 款，新增 ${newlyAdded} 款`);
+        // 名單完整時，標記已從 Steam 願望清單移除的遊戲（重新加回會自動恢復）
+        const removalChanges = markRemovedFromSource({
+          items: Array.from(wishlistMap.values()),
+          source: 'steam',
+          presentIds: new Set(steamWishlist.map((w) => `steam_${w.appid}`)),
+          now,
+        });
+        for (const rec of removalChanges) {
+          wishlistMap.set(rec.id, rec);
+          sourceRemovalUpserts.push(rec);
+        }
+        if (removalChanges.length > 0) {
+          console.log(`[Steam] 願望清單移除／恢復標記變動：${removalChanges.length} 款`);
+        }
       }
     } catch (err) {
       console.warn('[Steam] 公開願望清單同步略過：', (err as Error).message);
@@ -242,9 +243,36 @@ const main = async () => {
             addedAt: existing?.addedAt ?? now,
           };
           wishlistMap.set(docId, rec);
+          if (typeof w.currentPriceTwd === 'number') psnFreshPriceIds.add(docId);
           if (!existing) addedPsnWish += 1;
         }
         console.log(`[PSN] 願望清單 GraphQL 同步成功：${psnWishRes.items.length} 款（新增 ${addedPsnWish}）`);
+
+        // 只取第一頁（100 款），不滿一頁才代表名單完整，才標記已移除的遊戲
+        if (psnWishRes.items.length > 0 && psnWishRes.items.length < 100) {
+          const presentIds = new Set(
+            psnWishRes.items.map((w) =>
+              w.productId
+                ? `psn_${w.productId}`
+                : w.conceptId
+                  ? `psn_c_${w.conceptId}`
+                  : `psn_t_${normalizeGameTitle(w.title).slice(0, 24)}`
+            )
+          );
+          const removalChanges = markRemovedFromSource({
+            items: Array.from(wishlistMap.values()),
+            source: 'psn',
+            presentIds,
+            now,
+          });
+          for (const rec of removalChanges) {
+            wishlistMap.set(rec.id, rec);
+            sourceRemovalUpserts.push(rec);
+          }
+          if (removalChanges.length > 0) {
+            console.log(`[PSN] 願望清單移除／恢復標記變動：${removalChanges.length} 款`);
+          }
+        }
       } else {
         console.log('[PSN] GraphQL 願望清單目前未回傳（將照常檢查手動加入的 PS5 願望清單）。');
       }
@@ -279,9 +307,54 @@ const main = async () => {
 
   // ── 3. 三平台願望清單查價＋統一三層去重 ──
   const allOwnedList = Array.from(ownedMap.values());
-  const allWishlistList = Array.from(wishlistMap.values());
+  // 已從來源願望清單移除的遊戲停止查價與通知
+  const allWishlistList = Array.from(wishlistMap.values()).filter(
+    (w) => typeof w.removedFromSourceAt !== 'number'
+  );
   const wishlistUpserts: WishlistGameRecord[] = [];
   const dealsToNotify: Array<{ card: DealCardItem; wishlistId: string }> = [];
+  const today = todayTwDate();
+  const priceFailAlerts: string[] = [];
+
+  const platformLabel: Record<string, string> = { PC: 'Steam', PS: 'PS5', SWITCH: 'Switch', XBOX: 'Xbox' };
+
+  /** 有拿到價格：共用判斷，回傳是否產生特價卡 */
+  const handleQuote = (item: WishlistGameRecord, quote: WishlistQuote, fallbackStoreUrl?: string) => {
+    const ownership = isGameOwned(
+      { title: item.title, platform: item.platform, externalIds: item.externalIds },
+      allOwnedList,
+      gameRankGames
+    );
+    const { updated, card } = evaluateWishlistQuote({
+      item,
+      quote,
+      ownership,
+      config,
+      now,
+      today,
+      fallbackStoreUrl,
+    });
+    wishlistUpserts.push(updated);
+    if (ownership.owned) {
+      console.log(
+        `[Dedup] 略過 ${platformLabel[item.platform]}「${updated.title}」(${ownership.reason} -> ${ownership.matchedTitle})`
+      );
+      return;
+    }
+    if (card) dealsToNotify.push({ wishlistId: updated.id, card });
+  };
+
+  /** 拿不到價格：不沿用舊價格，累計失敗次數 */
+  const handleFetchFailure = (item: WishlistGameRecord, why: string) => {
+    const { updated, crossedThreshold } = recordPriceFetchFailure(item);
+    wishlistUpserts.push(updated);
+    console.warn(
+      `[查價] ${platformLabel[item.platform]}「${item.title}」查價失敗（${why}，連續 ${updated.priceFetchFailCount} 次）`
+    );
+    if (crossedThreshold) {
+      priceFailAlerts.push(`${platformLabel[item.platform]}「${item.title}」`);
+    }
+  };
 
   // 3A. Steam 願望清單查價（ITAD 史低 + Steam Store 備援）
   const steamWishItems = allWishlistList.filter(
@@ -295,7 +368,10 @@ const main = async () => {
   for (const item of steamWishItems) {
     const appid = item.externalIds!.steamAppId!;
     const quote = steamQuotes.get(appid);
-    if (!quote) continue;
+    if (!quote) {
+      handleFetchFailure(item, 'Steam／ITAD 沒有回傳價格');
+      continue;
+    }
 
     let resolvedTitle = item.title;
     if (resolvedTitle.startsWith('Steam App ')) {
@@ -308,171 +384,68 @@ const main = async () => {
       }
     }
 
-    const ownership = isGameOwned(
-      { title: resolvedTitle, platform: item.platform, externalIds: item.externalIds },
-      allOwnedList,
-      gameRankGames
-    );
-
-    const prevLowest =
-      typeof item.lowestSeenPriceTwd === 'number' && item.lowestSeenPriceTwd > 0
-        ? item.lowestSeenPriceTwd
-        : null;
-    const nextLowest =
-      prevLowest === null ? quote.currentPriceTwd : Math.min(prevLowest, quote.currentPriceTwd);
-
-    const updated: WishlistGameRecord = {
-      ...item,
-      title: resolvedTitle,
-      normalizedTitle: normalizeGameTitle(resolvedTitle),
-      externalIds: { ...item.externalIds, ...(quote.itadId ? { itadId: quote.itadId } : {}) },
-      imageUrl: item.imageUrl || quote.imageUrl,
-      currentBestPriceTwd: quote.currentPriceTwd,
-      regularPriceTwd: quote.regularPriceTwd,
-      currentDiscountPercent: quote.discountPercent,
-      currentBestRegion: 'TW',
-      currentStoreUrl: quote.storeUrl,
-      isHistoricalLow: quote.isHistoricalLow,
-      historicalLowPriceTwd: quote.historicalLowPriceTwd ?? item.historicalLowPriceTwd ?? null,
-      lowestSeenPriceTwd: nextLowest,
-      priceHistory: appendPriceHistory(item.priceHistory, quote.currentPriceTwd, quote.discountPercent, 'TW'),
-      priceTrackerUrl: quote.priceTrackerUrl ?? item.priceTrackerUrl ?? null,
-      lastNotifiedPriceTwd: resolveLastNotifiedPriceAfterCheck({
-        lastNotifiedPriceTwd: item.lastNotifiedPriceTwd,
+    const imageUrl = item.imageUrl || quote.imageUrl;
+    handleQuote(
+      {
+        ...item,
+        title: resolvedTitle,
+        normalizedTitle: normalizeGameTitle(resolvedTitle),
+        externalIds: { ...item.externalIds, ...(quote.itadId ? { itadId: quote.itadId } : {}) },
+        ...(imageUrl ? { imageUrl } : {}),
+      },
+      {
         currentPriceTwd: quote.currentPriceTwd,
+        regularPriceTwd: quote.regularPriceTwd,
         discountPercent: quote.discountPercent,
-      }),
-      lastCheckedAt: now,
-    };
-
-    wishlistUpserts.push(updated);
-    if (ownership.owned) {
-      console.log(`[Dedup] 略過 Steam「${updated.title}」(${ownership.reason} -> ${ownership.matchedTitle})`);
-      continue;
-    }
-
-    if (
-      shouldNotifyDeal({
-        currentPriceTwd: quote.currentPriceTwd,
-        discountPercent: quote.discountPercent,
-        isHistoricalLow: quote.isHistoricalLow,
-        targetPriceTwd: updated.targetPriceTwd,
-        minDiscountPercent: updated.minDiscountPercent,
-        defaultMinDiscount: config.defaultMinDiscount,
-        notifyOnHistoricalLow: config.notifyOnHistoricalLow,
-        lastNotifiedPriceTwd: updated.lastNotifiedPriceTwd,
-        muted: updated.muted,
-      })
-    ) {
-      dealsToNotify.push({
-        wishlistId: updated.id,
-        card: {
-          id: updated.id,
-          title: updated.title,
-          platform: 'PC',
-          imageUrl: updated.imageUrl,
-          currentPriceTwd: quote.currentPriceTwd,
-          regularPriceTwd: quote.regularPriceTwd,
-          discountPercent: quote.discountPercent,
+        region: 'TW',
+        storeUrl: quote.storeUrl,
+        priceTrackerUrl: quote.priceTrackerUrl ?? item.priceTrackerUrl ?? null,
+        externalHistoricalLow: {
           isHistoricalLow: quote.isHistoricalLow,
-          historicalLowPriceTwd: updated.historicalLowPriceTwd,
-          region: 'TW',
-          storeUrl: quote.storeUrl,
-          priceTrackerUrl: updated.priceTrackerUrl,
+          historicalLowPriceTwd: quote.historicalLowPriceTwd ?? null,
         },
-      });
-    }
+      }
+    );
   }
 
   // 3B. PS5 / PSN 願望清單查價（台灣 PS Store）
   const psWishItems = allWishlistList.filter((w) => w.platform === 'PS' && !w.muted);
   for (const item of psWishItems) {
-    const ownership = isGameOwned(
-      { title: item.title, platform: 'PS', externalIds: item.externalIds },
-      allOwnedList,
-      gameRankGames
-    );
-
     const quote = await fetchPsStoreTwPrice(item);
-    const currentPrice = quote?.currentPriceTwd ?? item.currentBestPriceTwd ?? null;
-    const regularPrice = quote?.regularPriceTwd ?? item.regularPriceTwd ?? currentPrice;
-    const discountPercent = quote?.discountPercent ?? item.currentDiscountPercent ?? 0;
+    const freshFromPsn = psnFreshPriceIds.has(item.id) && typeof item.currentBestPriceTwd === 'number';
 
-    if (currentPrice === null) continue;
-
-    const prevLowest =
-      typeof item.lowestSeenPriceTwd === 'number' && item.lowestSeenPriceTwd > 0
-        ? item.lowestSeenPriceTwd
-        : null;
-    const nextLowest = prevLowest === null ? currentPrice : Math.min(prevLowest, currentPrice);
-    const isNewTrackedLow =
-      discountPercent > 0 && prevLowest !== null && currentPrice <= prevLowest;
-
-    const updated: WishlistGameRecord = {
-      ...item,
-      externalIds: {
-        ...item.externalIds,
-        ...(quote?.productId ? { psnProductId: quote.productId } : {}),
-      },
-      currentBestPriceTwd: currentPrice,
-      regularPriceTwd: regularPrice,
-      currentDiscountPercent: discountPercent,
-      currentBestRegion: 'TW',
-      currentStoreUrl: quote?.storeUrl || item.currentStoreUrl || null,
-      isHistoricalLow: isNewTrackedLow,
-      lowestSeenPriceTwd: nextLowest,
-      priceHistory: appendPriceHistory(item.priceHistory, currentPrice, discountPercent, 'TW'),
-      priceTrackerUrl:
-        quote?.priceTrackerUrl ||
-        item.priceTrackerUrl ||
-        `https://platprices.com/search.php?q=${encodeURIComponent(item.title)}`,
-      lastNotifiedPriceTwd: resolveLastNotifiedPriceAfterCheck({
-        lastNotifiedPriceTwd: item.lastNotifiedPriceTwd,
-        currentPriceTwd: currentPrice,
-        discountPercent,
-      }),
-      lastCheckedAt: now,
-    };
-
-    wishlistUpserts.push(updated);
-    if (ownership.owned) {
-      console.log(`[Dedup] 略過 PS5「${updated.title}」(${ownership.reason} -> ${ownership.matchedTitle})`);
+    if (!quote && !freshFromPsn) {
+      // 不再沿用上次存下的價格，避免把過期的特價當成今天的特價
+      handleFetchFailure(item, 'PS Store 沒有回傳價格');
+      await new Promise((r) => setTimeout(r, 300));
       continue;
     }
 
-    if (
-      shouldNotifyDeal({
-        currentPriceTwd: currentPrice,
-        discountPercent,
-        isHistoricalLow: isNewTrackedLow,
-        targetPriceTwd: updated.targetPriceTwd,
-        minDiscountPercent: updated.minDiscountPercent,
-        defaultMinDiscount: config.defaultMinDiscount,
-        notifyOnHistoricalLow: config.notifyOnHistoricalLow,
-        lastNotifiedPriceTwd: updated.lastNotifiedPriceTwd,
-        muted: updated.muted,
-      })
-    ) {
-      dealsToNotify.push({
-        wishlistId: updated.id,
-        card: {
-          id: updated.id,
-          title: updated.title,
-          platform: 'PS',
-          imageUrl: updated.imageUrl,
-          currentPriceTwd: currentPrice,
-          regularPriceTwd: regularPrice,
-          discountPercent,
-          isHistoricalLow: isNewTrackedLow,
-          historicalLowPriceTwd: updated.lowestSeenPriceTwd,
-          region: 'TW',
-          storeUrl:
-            updated.currentStoreUrl ||
-            `https://store.playstation.com/zh-hant-tw/search/${encodeURIComponent(updated.title)}`,
-          priceTrackerUrl: updated.priceTrackerUrl,
+    const currentPrice = quote ? quote.currentPriceTwd : item.currentBestPriceTwd!;
+    const regularPrice = quote ? (quote.regularPriceTwd ?? currentPrice) : (item.regularPriceTwd ?? currentPrice);
+    const discountPercent = quote ? (quote.discountPercent ?? 0) : (item.currentDiscountPercent ?? 0);
+
+    handleQuote(
+      {
+        ...item,
+        externalIds: {
+          ...item.externalIds,
+          ...(quote?.productId ? { psnProductId: quote.productId } : {}),
         },
-      });
-    }
+      },
+      {
+        currentPriceTwd: currentPrice,
+        regularPriceTwd: regularPrice,
+        discountPercent,
+        region: 'TW',
+        storeUrl: quote?.storeUrl || item.currentStoreUrl || null,
+        priceTrackerUrl:
+          quote?.priceTrackerUrl ||
+          item.priceTrackerUrl ||
+          `https://platprices.com/search.php?q=${encodeURIComponent(item.title)}`,
+      },
+      `https://store.playstation.com/zh-hant-tw/search/${encodeURIComponent(item.title)}`
+    );
     await new Promise((r) => setTimeout(r, 300));
   }
 
@@ -501,103 +474,54 @@ const main = async () => {
 
     for (const item of switchWishItems) {
       const nsuid = item.externalIds?.switchNsuid;
-      if (!nsuid) continue;
+      if (!nsuid) {
+        handleFetchFailure(item, '找不到 NSUID');
+        continue;
+      }
       const res = switchResults.get(nsuid);
-      if (!res) continue;
-
-      const ownership = isGameOwned(
-        { title: item.title, platform: 'SWITCH', externalIds: item.externalIds },
-        allOwnedList,
-        gameRankGames
-      );
-
-      const best = res.best;
-      const prevLowest =
-        typeof item.lowestSeenPriceTwd === 'number' && item.lowestSeenPriceTwd > 0
-          ? item.lowestSeenPriceTwd
-          : null;
-      const nextLowest =
-        prevLowest === null ? best.currentPriceTwd : Math.min(prevLowest, best.currentPriceTwd);
-      const isNewTrackedLow =
-        best.discountPercent > 0 && prevLowest !== null && best.currentPriceTwd <= prevLowest;
-
-      const updated: WishlistGameRecord = {
-        ...item,
-        currentBestPriceTwd: best.currentPriceTwd,
-        regularPriceTwd: best.regularPriceTwd,
-        currentDiscountPercent: best.discountPercent,
-        currentBestRegion: best.region,
-        currentStoreUrl: best.storeUrl,
-        isHistoricalLow: isNewTrackedLow,
-        lowestSeenPriceTwd: nextLowest,
-        priceHistory: appendPriceHistory(
-          item.priceHistory,
-          best.currentPriceTwd,
-          best.discountPercent,
-          best.region
-        ),
-        priceTrackerUrl: res.priceTrackerUrl,
-        lastNotifiedPriceTwd: resolveLastNotifiedPriceAfterCheck({
-          lastNotifiedPriceTwd: item.lastNotifiedPriceTwd,
-          currentPriceTwd: best.currentPriceTwd,
-          discountPercent: best.discountPercent,
-        }),
-        lastCheckedAt: now,
-      };
-
-      wishlistUpserts.push(updated);
-      if (ownership.owned) {
-        console.log(
-          `[Dedup] 略過 Switch「${updated.title}」(${ownership.reason} -> ${ownership.matchedTitle})`
-        );
+      if (!res) {
+        handleFetchFailure(item, '各區 eShop 都沒有回傳價格');
         continue;
       }
 
-      if (
-        shouldNotifyDeal({
-          currentPriceTwd: best.currentPriceTwd,
-          discountPercent: best.discountPercent,
-          isHistoricalLow: isNewTrackedLow,
-          targetPriceTwd: updated.targetPriceTwd,
-          minDiscountPercent: updated.minDiscountPercent,
-          defaultMinDiscount: config.defaultMinDiscount,
-          notifyOnHistoricalLow: config.notifyOnHistoricalLow,
-          lastNotifiedPriceTwd: updated.lastNotifiedPriceTwd,
-          muted: updated.muted,
-        })
-      ) {
-        dealsToNotify.push({
-          wishlistId: updated.id,
-          card: {
-            id: updated.id,
-            title: updated.title,
-            platform: 'SWITCH',
-            imageUrl: updated.imageUrl,
-            currentPriceTwd: best.currentPriceTwd,
-            regularPriceTwd: best.regularPriceTwd,
-            discountPercent: best.discountPercent,
-            isHistoricalLow: isNewTrackedLow,
-            historicalLowPriceTwd: updated.lowestSeenPriceTwd,
-            region: best.region,
-            paymentHint: best.paymentHint,
-            storeUrl: best.storeUrl,
-            priceTrackerUrl: res.priceTrackerUrl,
-          },
-        });
-      }
+      const best = res.best;
+      handleQuote(item, {
+        currentPriceTwd: best.currentPriceTwd,
+        regularPriceTwd: best.regularPriceTwd,
+        discountPercent: best.discountPercent,
+        region: best.region,
+        storeUrl: best.storeUrl,
+        priceTrackerUrl: res.priceTrackerUrl,
+        paymentHint: best.paymentHint,
+      });
     }
   }
 
-  // ── 4. 彙整三平台特價成單一 LINE Flex Carousel 推播（只耗 1 則額度）──
-  dealsToNotify.sort((a, b) => {
-    if (a.card.isHistoricalLow !== b.card.isHistoricalLow) {
-      return a.card.isHistoricalLow ? -1 : 1;
-    }
-    return b.card.discountPercent - a.card.discountPercent;
-  });
+  // 3D. 連續查價失敗提醒（每款只在剛跨過門檻時提醒一次，合併成一則）
+  if (priceFailAlerts.length > 0) {
+    const listText = priceFailAlerts.slice(0, 10).join('、');
+    const more = priceFailAlerts.length > 10 ? ` 等 ${priceFailAlerts.length} 款` : '';
+    const failFlex = buildSystemAlertFlex(
+      '願望清單查價連續失敗',
+      `${listText}${more} 已連續 ${PRICE_FAIL_ALERT_THRESHOLD} 次查不到價格，期間不會發特價通知。請確認商店連結、NSUID 或遊戲是否已下架。`,
+      appBaseUrl
+    );
+    await sendLineWithQuota({
+      uid,
+      config,
+      type: 'system_alert',
+      priority: 'normal',
+      summary: `願望清單查價連續失敗 ${priceFailAlerts.length} 款`,
+      messages: [failFlex],
+      dryRun,
+    });
+  }
 
-  if (dealsToNotify.length > 0) {
-    const selected = dealsToNotify.slice(0, 10);
+  // ── 4. 彙整三平台特價成單一 LINE Flex Carousel 推播（只耗 1 則額度）──
+  const sortedDeals = sortDeals(dealsToNotify, config.notifyOnHistoricalLow);
+
+  if (sortedDeals.length > 0) {
+    const selected = sortedDeals.slice(0, 10);
     const flexMsg = buildGameDigestFlex(
       selected.map((s) => s.card),
       appBaseUrl
@@ -608,6 +532,12 @@ const main = async () => {
         .map((s) => s.card.title)
         .slice(0, 3)
         .join('、');
+
+    console.log(
+      `[run-games] 本次通知清單：${selected
+        .map((s) => `${s.card.title}(-${s.card.discountPercent}% NT$${s.card.currentPriceTwd})`)
+        .join('、')}`
+    );
 
     const pushRes = await sendLineWithQuota({
       uid,
@@ -620,10 +550,12 @@ const main = async () => {
     });
 
     if (pushRes.sent) {
-      const notifiedIds = new Set(selected.map((s) => s.wishlistId));
+      const notified = new Map(selected.map((s) => [s.wishlistId, s.card]));
       for (const rec of wishlistUpserts) {
-        if (notifiedIds.has(rec.id)) {
-          rec.lastNotifiedPriceTwd = rec.currentBestPriceTwd ?? null;
+        const card = notified.get(rec.id);
+        if (card) {
+          rec.lastNotifiedPriceTwd = card.currentPriceTwd;
+          rec.lastNotifiedDiscountPercent = card.discountPercent;
           rec.lastNotifiedAt = now;
         }
       }
@@ -631,6 +563,10 @@ const main = async () => {
   } else {
     console.log('[run-games] 本次檢查三平台皆無新的達標特價遊戲。');
   }
+
+  // 移除／恢復標記：已在查價流程寫入的（恢復追蹤者）不重複寫，避免舊價格蓋掉新價格
+  const quotedIds = new Set(wishlistUpserts.map((w) => w.id));
+  wishlistUpserts.push(...sourceRemovalUpserts.filter((w) => !quotedIds.has(w.id)));
 
   if (!dryRun) {
     if (wishlistUpserts.length > 0) {
