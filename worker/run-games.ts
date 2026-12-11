@@ -56,6 +56,12 @@ const main = async () => {
   const appBaseUrl = process.env.APP_BASE_URL || undefined;
   const now = Date.now();
 
+  if (dryRun && process.env.GITHUB_REF_NAME === 'games/step5-switch-regions') {
+    const { probeSwitch } = await import('./probe-switch.js');
+    await probeSwitch();
+    return;
+  }
+
   console.log(`[run-games] 開始執行三平台同步與特價檢查 (uid=${uid.slice(0, 6)}..., dryRun=${dryRun})`);
 
   const [config, gameRankGames, ownedGames, wishlistGames, psnSecret] = await Promise.all([
