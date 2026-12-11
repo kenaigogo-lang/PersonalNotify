@@ -274,7 +274,79 @@ export const parsePsStoreNextDataPrice = (
   }
 };
 
-let loggedPsSample = false;
+interface PsStorePriceObject {
+  basePrice: number | null;
+  discountedPrice: number | null;
+  plusOnly: boolean;
+}
+
+/** 從整頁 HTML 抓出所有 PS Store 價格物件（商店頁的資料放在多個 env:* JSON script 裡） */
+const extractPsStorePriceObjects = (html: string): PsStorePriceObject[] => {
+  const out: PsStorePriceObject[] = [];
+  const re = /"basePrice"\s*:\s*"([^"]*)"\s*,\s*"discountedPrice"\s*:\s*"([^"]*)"([^{}]*?)"currencyCode"\s*:\s*"([A-Z]{3})"/g;
+  for (const m of html.matchAll(re)) {
+    if (m[4] !== 'TWD') continue;
+    out.push({
+      basePrice: parseTwdPriceString(m[1]),
+      discountedPrice: parseTwdPriceString(m[2]),
+      plusOnly: /PS_PLUS|EA_ACCESS|UBISOFT_PLUS/.test(m[3]),
+    });
+  }
+  return out;
+};
+
+/** 商店頁 ld+json 的主商品報價（就是頁面主要版本的現價） */
+const parsePsStoreLdJsonOffer = (html: string): { price: number; sku?: string } | null => {
+  const m = html.match(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/i);
+  if (!m) return null;
+  try {
+    const data = JSON.parse(m[1]) as {
+      sku?: string;
+      offers?: { price?: number | string; priceCurrency?: string } | Array<{ price?: number | string; priceCurrency?: string }>;
+    };
+    const offer = Array.isArray(data.offers) ? data.offers[0] : data.offers;
+    if (!offer || (offer.priceCurrency && offer.priceCurrency !== 'TWD')) return null;
+    const price = Number(offer.price);
+    if (!Number.isFinite(price) || price < 0) return null;
+    return { price: Math.round(price), sku: data.sku };
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * 解析 PS Store 商店頁價格：
+ * 1. 以 ld+json 的報價當現價（頁面主要版本，非會員價）；
+ * 2. 在頁面的價格物件中找「折後價等於現價」且非 PS Plus 專屬的那筆，取它的原價算折扣；
+ * 3. 都沒有時退回舊版 __NEXT_DATA__ 解析。
+ */
+export const parsePsStorePrice = (
+  html: string,
+  fallbackStoreUrl: string,
+  titleForTracker: string
+): PsnPriceQuote | null => {
+  const offer = parsePsStoreLdJsonOffer(html);
+  if (offer) {
+    const candidates = extractPsStorePriceObjects(html).filter(
+      (p) => !p.plusOnly && p.discountedPrice === offer.price && p.basePrice !== null && p.basePrice >= offer.price
+    );
+    const regularPriceTwd = candidates.length > 0 ? Math.max(...candidates.map((c) => c.basePrice!)) : offer.price;
+    const discountPercent =
+      regularPriceTwd > offer.price && regularPriceTwd > 0
+        ? Math.round(((regularPriceTwd - offer.price) / regularPriceTwd) * 100)
+        : 0;
+    const productId = offer.sku && /^[A-Z0-9_-]{12,60}$/.test(offer.sku) ? offer.sku : undefined;
+    return {
+      productId,
+      currentPriceTwd: offer.price,
+      regularPriceTwd,
+      discountPercent,
+      storeUrl: productId ? `https://store.playstation.com/zh-hant-tw/product/${productId}` : fallbackStoreUrl,
+      priceTrackerUrl: `https://platprices.com/search.php?q=${encodeURIComponent(titleForTracker)}`,
+    };
+  }
+  return parsePsStoreNextDataPrice(html, fallbackStoreUrl, titleForTracker);
+};
 
 /** 查詢單款 PS5 願望清單遊戲在台灣 PlayStation Store 的即時售價 */
 export const fetchPsStoreTwPrice = async (
@@ -303,7 +375,7 @@ export const fetchPsStoreTwPrice = async (
       return null;
     }
     const html = await res.text();
-    const quote = parsePsStoreNextDataPrice(html, targetUrl, item.title);
+    const quote = parsePsStorePrice(html, targetUrl, item.title);
     if (!quote) {
       // 診斷用：說明頁面結構，方便判斷是被擋還是商店改版
       console.warn(
@@ -311,15 +383,6 @@ export const fetchPsStoreTwPrice = async (
           `NEXT_DATA=${/__NEXT_DATA__/.test(html)}，basePrice=${/basePrice/.test(html)}，` +
           `ld+json=${/application\/ld\+json/.test(html)}，price字樣=${/"price"\s*:/.test(html)}）`
       );
-      if (!loggedPsSample) {
-        loggedPsSample = true;
-        const i = html.indexOf('basePrice');
-        const scriptTags = (html.match(/<script[^>]*>/g) || []).filter((t) => /json/.test(t)).slice(0, 8);
-        console.warn(`[PS Store] 診斷樣本 script=${JSON.stringify(scriptTags)}`);
-        console.warn(`[PS Store] 診斷樣本 basePrice 附近=${JSON.stringify(html.slice(Math.max(0, i - 300), i + 400))}`);
-        const j = html.indexOf('ld+json');
-        console.warn(`[PS Store] 診斷樣本 ld+json=${JSON.stringify(html.slice(j, j + 600))}`);
-      }
     }
     return quote;
   } catch (err) {
