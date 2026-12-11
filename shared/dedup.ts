@@ -107,6 +107,11 @@ export interface OwnershipMatch {
  * 2. IGDB ID 跨平台對齊
  * 3. 正規化遊戲名稱比對（同時檢查 notify_owned 與 GameRank 已玩紀錄 backups）
  */
+const allSwitchNsuids = (ids: ExternalGameIds): string[] =>
+  [ids.switchNsuid, ...Object.values(ids.switchNsuidByRegion || {}), ...(ids.switchExtraNsuids || [])].filter(
+    (v): v is string => typeof v === 'string' && v.length > 0
+  );
+
 export const isGameOwned = (
   candidate: OwnershipCandidate,
   ownedGames: OwnedGameRecord[],
@@ -131,7 +136,9 @@ export const isGameOwned = (
       if (cIds.psnProductId && oIds.psnProductId && cIds.psnProductId === oIds.psnProductId) {
         return { owned: true, reason: 'platform_id', matchedTitle: owned.title, matchedSource: owned.source };
       }
-      if (cIds.switchNsuid && oIds.switchNsuid && cIds.switchNsuid === oIds.switchNsuid) {
+      // Switch 各區（日本／台港／美墨）編號不同，任一組相同就算同一款
+      const oSwitch = allSwitchNsuids(oIds);
+      if (allSwitchNsuids(cIds).some((id) => oSwitch.includes(id))) {
         return { owned: true, reason: 'platform_id', matchedTitle: owned.title, matchedSource: owned.source };
       }
     }

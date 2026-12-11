@@ -74,6 +74,26 @@ describe('isGameOwned', () => {
     expect(res.reason).toBe('platform_id');
   });
 
+  it('matches a Switch game when any region id is the same', () => {
+    const res = isGameOwned(
+      { title: '某遊戲', platform: 'SWITCH', externalIds: { switchNsuid: '70010000096248' } },
+      [
+        {
+          id: 'own_switch_2',
+          title: 'Another name',
+          normalizedTitle: 'anothername',
+          platform: 'SWITCH',
+          source: 'manual',
+          externalIds: { switchNsuid: '70010000049989', switchNsuidByRegion: { JP: '70010000096248' } },
+          addedAt: 3,
+        },
+      ],
+      []
+    );
+    expect(res.owned).toBe(true);
+    expect(res.reason).toBe('platform_id');
+  });
+
   it('matches across platforms via IGDB ID', () => {
     const res = isGameOwned(
       { title: '艾爾登法環 PS5', platform: 'PS', externalIds: { igdbId: 119133 } },

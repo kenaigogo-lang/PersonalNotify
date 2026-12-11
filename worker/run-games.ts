@@ -1,6 +1,6 @@
 import { isGameOwned, normalizeGameTitle } from '../shared/dedup.js';
 import { buildGameDigestFlex, buildSystemAlertFlex } from '../shared/line-flex.js';
-import type { DealCardItem, OwnedGameRecord, WishlistGameRecord } from '../shared/types.js';
+import type { DealCardItem, OwnedGameRecord, SwitchRegion, WishlistGameRecord } from '../shared/types.js';
 import {
   loadGameRankPlayedGames,
   loadNotifyConfig,
@@ -35,7 +35,7 @@ import {
   fetchSteamStoreAppDetails,
   fetchSteamWishlist,
 } from './sources/steam.js';
-import { compareSwitchMultiRegionPrices, resolveSwitchNsuidByTitle } from './sources/switch.js';
+import { priceSwitchWishlist } from './sources/switch.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -55,12 +55,6 @@ const main = async () => {
   const itadApiKey = process.env.ITAD_API_KEY || '';
   const appBaseUrl = process.env.APP_BASE_URL || undefined;
   const now = Date.now();
-
-  if (dryRun && process.env.GITHUB_REF_NAME === 'games/step5-switch-regions') {
-    const { probeSwitch } = await import('./probe-switch.js');
-    await probeSwitch();
-    return;
-  }
 
   console.log(`[run-games] 開始執行三平台同步與特價檢查 (uid=${uid.slice(0, 6)}..., dryRun=${dryRun})`);
 
@@ -462,47 +456,48 @@ const main = async () => {
   }
   if (switchWishItems.length > 0) {
     const fxRates = await fetchTwdFxRates();
+    const activeSwitchRegions: SwitchRegion[] =
+      config.switchRegions.length > 0 ? config.switchRegions : ['TW', 'JP'];
+    const switchResults = await priceSwitchWishlist(switchWishItems, activeSwitchRegions, fxRates);
 
-    // 若使用者未填 14 碼 NSUID，嘗試用任天堂搜尋補齊
-    for (const item of switchWishItems) {
-      if (!item.externalIds?.switchNsuid) {
-        const resolved = await resolveSwitchNsuidByTitle(item.title);
-        if (resolved) {
-          item.externalIds = { ...item.externalIds, switchNsuid: resolved.nsuid };
-          if (!item.imageUrl && resolved.imageUrl) item.imageUrl = resolved.imageUrl;
-        }
-        await new Promise((r) => setTimeout(r, 250));
-      }
-    }
-
-    const switchResults = await compareSwitchMultiRegionPrices(
-      switchWishItems,
-      config.switchRegions,
-      fxRates
-    );
     {
       const regionCounts = new Map<string, number>();
+      let noNsuid = 0;
       for (const r of switchResults.values()) {
+        if (r.noNsuid) noNsuid += 1;
         for (const q of r.allRegions) regionCounts.set(q.region, (regionCounts.get(q.region) || 0) + 1);
       }
-      const withNsuid = switchWishItems.filter((w) => w.externalIds?.switchNsuid).length;
       console.log(
-        `[Switch] 願望清單 ${switchWishItems.length} 款（有 NSUID ${withNsuid} 款），各區查到價格：` +
-          (config.switchRegions.length > 0 ? config.switchRegions : ['TW', 'JP'])
-            .map((r) => `${r}=${regionCounts.get(r) || 0}`)
-            .join('、')
+        `[Switch] 願望清單 ${switchWishItems.length} 款（完全沒有商品編號 ${noNsuid} 款），各區查到價格：` +
+          activeSwitchRegions.map((r) => `${r}=${regionCounts.get(r) || 0}`).join('、')
       );
     }
 
     for (const item of switchWishItems) {
-      const nsuid = item.externalIds?.switchNsuid;
-      if (!nsuid) {
-        handleFetchFailure(item, '找不到 NSUID');
-        continue;
+      const res = switchResults.get(item.id);
+      if (res) {
+        const byRegion = { ...(item.externalIds?.switchNsuidByRegion || {}), ...res.nsuidByRegion };
+        const firstKnown = Object.values(byRegion)[0];
+        item.externalIds = {
+          ...item.externalIds,
+          switchNsuidByRegion: byRegion,
+          ...(!item.externalIds?.switchNsuid && firstKnown ? { switchNsuid: firstKnown } : {}),
+        };
+        if (!item.imageUrl && res.imageUrl) item.imageUrl = res.imageUrl;
+        item.switchRegionPrices = res.allRegions.map((q) => ({
+          region: q.region,
+          currentPriceTwd: q.currentPriceTwd,
+          regularPriceTwd: q.regularPriceTwd,
+          discountPercent: q.discountPercent,
+        }));
+        item.switchMissingRegions = res.missingRegions;
+        if (res.best && res.missingRegions.length > 0) {
+          console.log(`[Switch]「${item.title}」查不到：${res.missingRegions.join('、')}`);
+        }
       }
-      const res = switchResults.get(nsuid);
-      if (!res) {
-        handleFetchFailure(item, '各區 eShop 都沒有回傳價格');
+
+      if (!res?.best) {
+        handleFetchFailure(item, !res || res.noNsuid ? '找不到 NSUID' : '各區 eShop 都沒有回傳價格');
         continue;
       }
 

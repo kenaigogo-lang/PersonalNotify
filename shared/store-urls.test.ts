@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractNpssoToken, parseStoreUrlOrId } from './store-urls.js';
+import { extractNpssoToken, extractSwitchNsuids, parseStoreUrlOrId } from './store-urls.js';
 
 describe('extractNpssoToken', () => {
   const token = 'aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789aBcDeFgHiJkLmNoPqRsTuVwXyZ01';
@@ -59,5 +59,19 @@ describe('parseStoreUrlOrId', () => {
     expect(parseStoreUrlOrId('https://store.steampowered.com/app/1245620/ELDEN_RING/')).toMatchObject({
       steamAppId: 1245620,
     });
+  });
+});
+
+describe('extractSwitchNsuids', () => {
+  it('pulls every Switch id from several pasted eShop links in order', () => {
+    expect(
+      extractSwitchNsuids(
+        'https://store-jp.nintendo.com/item/software/D70010000096248 https://ec.nintendo.com/TW/zh/titles/70010000049989\n70010000096248'
+      )
+    ).toEqual(['70010000096248', '70010000049989']);
+  });
+
+  it('ignores longer digit runs', () => {
+    expect(extractSwitchNsuids('7001000009624812')).toEqual([]);
   });
 });
