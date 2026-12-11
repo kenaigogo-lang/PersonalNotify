@@ -1,3 +1,4 @@
+import { diffEventFields, findMatchingEvent, mergeEventUpdate, selectPendingNewEvents } from '../shared/event-merge.js';
 import { buildEventDedupKey, isNorthernTaiwanLocation } from '../shared/events.js';
 import { buildEventsNewFlex } from '../shared/line-flex.js';
 import type { TrackedEvent } from '../shared/types.js';
@@ -7,6 +8,7 @@ import {
   loadTrackedArtists,
   loadTrackedEvents,
   saveNotifyConfigPatch,
+  patchTrackedEvent,
   saveSeenArticleHashes,
   upsertTrackedEvent,
 } from './lib/firestore.js';
@@ -40,9 +42,17 @@ const main = async () => {
     return;
   }
 
-  const existingIds = new Set(existingEvents.map((e) => e.id));
-  const existingUrls = new Set(existingEvents.map((e) => e.sourceUrl));
+  const nowMs = Date.now();
+  // 既有活動＋本輪新增，比對時一起看，避免同一場活動在同一輪被不同報導重複加入
+  const knownEvents: TrackedEvent[] = [...existingEvents];
   const newlyDetected: TrackedEvent[] = [];
+  // 本輪被新報導補上資訊的既有活動（id → 合併後的活動）
+  const updatedExisting = new Map<string, TrackedEvent>();
+  // 上次推播失敗、還沒通知到你的活動，這輪一起補送
+  const pendingResend = selectPendingNewEvents(existingEvents, nowMs);
+  if (pendingResend.length > 0) {
+    console.log(`[run-events] 有 ${pendingResend.length} 筆先前未成功通知的活動，本輪補送`);
+  }
   // 統計：有新文章要審查的藝人數、其中 Gemini 完全呼叫不到的數量、整體出錯的藝人數
   let geminiAttempts = 0;
   let geminiUnavailable = 0;
@@ -88,7 +98,29 @@ const main = async () => {
         }
 
         const eventId = buildEventDedupKey(artist.id, item.title, item.eventDate);
-        if (existingIds.has(eventId) || existingUrls.has(src.url)) {
+        const match = findMatchingEvent(knownEvents, {
+          artistId: artist.id,
+          title: item.title,
+          eventDate: item.eventDate,
+          venue: item.venue,
+          sourceUrl: src.url,
+          legacyId: eventId,
+        });
+
+        if (match) {
+          // 已知活動：不重複通知，但把新報導多寫出來的開賣時間、場地、日期補進去
+          const { event: merged, changes } = mergeEventUpdate(match, item, nowMs);
+          if (changes.length > 0) {
+            console.log(`[run-events] 更新既有活動 ${artist.name}「${match.title}」：${changes.join('；')}`);
+            const idx = knownEvents.indexOf(match);
+            if (idx >= 0) knownEvents[idx] = merged;
+            const newIdx = newlyDetected.indexOf(match);
+            if (newIdx >= 0) {
+              newlyDetected[newIdx] = merged;
+            } else {
+              updatedExisting.set(merged.id, merged);
+            }
+          }
           continue;
         }
 
@@ -111,8 +143,7 @@ const main = async () => {
           detectedAt: Date.now(),
         };
 
-        existingIds.add(eventId);
-        existingUrls.add(src.url);
+        knownEvents.push(tracked);
         newlyDetected.push(tracked);
       }
 
@@ -124,11 +155,21 @@ const main = async () => {
     }
   }
 
-  if (newlyDetected.length > 0) {
-    const flexMsg = buildEventsNewFlex(newlyDetected, appBaseUrl);
+  // 補送的活動若本輪剛被更新過，用更新後的版本
+  const resend = pendingResend.map((e) => updatedExisting.get(e.id) || e);
+  const toNotify = [...newlyDetected, ...resend];
+  // 一則 Flex 最多 10 張，超過的留到下一輪（仍是未通知狀態，下次會再補送）
+  const included = toNotify.slice(0, 10);
+  const toSave = new Map<string, TrackedEvent>();
+  for (const ev of newlyDetected) toSave.set(ev.id, ev);
+  for (const ev of updatedExisting.values()) toSave.set(ev.id, ev);
+
+  if (included.length > 0) {
+    const flexMsg = buildEventsNewFlex(included, appBaseUrl);
+    const resendCount = included.filter((e) => resend.includes(e)).length;
     const summary =
-      `台灣北部新活動 ${newlyDetected.length} 筆：` +
-      newlyDetected
+      `台灣北部新活動 ${included.length} 筆${resendCount > 0 ? `（含補送 ${resendCount} 筆）` : ''}：` +
+      included
         .slice(0, 3)
         .map((e) => `${e.artistName}「${e.title}」`)
         .join('、');
@@ -143,14 +184,33 @@ const main = async () => {
       dryRun,
     });
 
-    for (const ev of newlyDetected) {
-      if (pushRes.sent) ev.notifiedNew = true;
-      if (!dryRun) {
-        await upsertTrackedEvent(uid, ev);
+    if (pushRes.sent) {
+      for (const ev of included) {
+        const marked = { ...ev, notifiedNew: true };
+        toSave.set(marked.id, marked);
       }
+    }
+    if (toNotify.length > included.length) {
+      console.log(`[run-events] 還有 ${toNotify.length - included.length} 筆活動留到下一輪通知`);
     }
   } else {
     console.log('[run-events] 本次未偵測到新的台灣北部活動。');
+  }
+
+  if (!dryRun) {
+    const originals = new Map(existingEvents.map((e) => [e.id, e]));
+    for (const ev of toSave.values()) {
+      const original = originals.get(ev.id);
+      if (original) {
+        // 既有活動只寫變動的欄位
+        await patchTrackedEvent(uid, ev.id, diffEventFields(original, ev));
+      } else {
+        await upsertTrackedEvent(uid, ev);
+      }
+    }
+  }
+  if (updatedExisting.size > 0) {
+    console.log(`[run-events] 本輪更新 ${updatedExisting.size} 筆既有活動的資訊`);
   }
 
   if (!dryRun) {
@@ -158,7 +218,7 @@ const main = async () => {
     await saveNotifyConfigPatch(uid, { lastEventSyncAt: Date.now() });
   }
 
-  console.log(`[run-events] 完成！本次新增並通知 ${newlyDetected.length} 筆台灣北部活動。`);
+  console.log(`[run-events] 完成！本次新增 ${newlyDetected.length} 筆、補送 ${pendingResend.length} 筆候選、更新 ${updatedExisting.size} 筆台灣北部活動。`);
 
   // 以前每位藝人的錯誤都被吞掉，Actions 永遠顯示成功；現在整體失敗時讓排程失敗並發 LINE 警示
   if (geminiAttempts > 0 && geminiUnavailable === geminiAttempts) {
