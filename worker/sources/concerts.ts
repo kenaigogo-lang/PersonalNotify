@@ -257,6 +257,9 @@ const fetchRss = async (url: string) => {
 
 export interface ExpoLineupStats {
   rssItems: number;
+  bingItems: number;
+  googleItems: number;
+  recentBingItems: number;
   articlesRead: number;
   articleFailures: number;
   mentions: number;
@@ -273,7 +276,15 @@ export const fetchExpoLineupCandidates = async (
   options: { maxArticles?: number; nowMs?: number } = {}
 ): Promise<{ byArtist: Map<string, CandidateArticle[]>; stats: ExpoLineupStats }> => {
   const byArtist = new Map<string, CandidateArticle[]>();
-  const stats: ExpoLineupStats = { rssItems: 0, articlesRead: 0, articleFailures: 0, mentions: 0 };
+  const stats: ExpoLineupStats = {
+    rssItems: 0,
+    bingItems: 0,
+    googleItems: 0,
+    recentBingItems: 0,
+    articlesRead: 0,
+    articleFailures: 0,
+    mentions: 0,
+  };
   if (idols.length === 0) return { byArtist, stats };
 
   const nowMs = options.nowMs ?? Date.now();
@@ -299,6 +310,8 @@ export const fetchExpoLineupCandidates = async (
     fetchRss(`https://news.google.com/rss/search?q=${encodeURIComponent(`${EXPO_LINEUP_QUERY} when:30d`)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant`),
   ]);
   stats.rssItems = bingItems.length + googleItems.length;
+  stats.bingItems = bingItems.length;
+  stats.googleItems = googleItems.length;
 
   // Google News：只看標題與摘要
   for (const item of googleItems) {
@@ -317,6 +330,7 @@ export const fetchExpoLineupCandidates = async (
   // Bing：讀原文全文
   const seenUrls = new Set<string>();
   const recentBing = bingItems.filter((item) => isRecentArticle(item.pubDate, nowMs));
+  stats.recentBingItems = recentBing.length;
   for (const item of recentBing) {
     if (stats.articlesRead + stats.articleFailures >= maxArticles) break;
     const url = resolveNewsLink(item.link);

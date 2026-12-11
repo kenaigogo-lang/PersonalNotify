@@ -68,7 +68,7 @@ const main = async () => {
       const expo = await fetchExpoLineupCandidates(idolArtists);
       expoByArtist = expo.byArtist;
       console.log(
-        `[run-events] 展覽名單搜尋：新聞 ${expo.stats.rssItems} 則，讀全文 ${expo.stats.articlesRead} 篇（失敗 ${expo.stats.articleFailures}），提到追蹤偶像 ${expo.stats.mentions} 次`
+        `[run-events] 展覽名單搜尋：新聞 ${expo.stats.rssItems} 則（Bing ${expo.stats.bingItems}，30 天內 ${expo.stats.recentBingItems}；Google ${expo.stats.googleItems}），讀全文 ${expo.stats.articlesRead} 篇（失敗 ${expo.stats.articleFailures}），提到追蹤偶像 ${expo.stats.mentions} 次`
       );
     } catch (err) {
       console.warn('[run-events] 展覽名單搜尋失敗，略過：', err);
