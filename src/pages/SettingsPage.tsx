@@ -194,8 +194,8 @@ export function SettingsPage({
             ，直接把畫面上的整段 <code>{'{"npsso":"..."}'}</code>（或中間 64 碼）複製貼到下方。
           </li>
           <li>
-            系統會即時換成有效期約 2 個月的 <code>refreshToken</code> 加密存於你本人專屬的 Firestore
-            子文件，並在到期前 5 天自動發 LINE 通知你更新。
+            系統會即時換成有效期約 2 個月的 <code>refreshToken</code>，以未加密的方式存在你帳號底下的
+            Firestore 子文件（登入後的網頁與背景排程都讀得到），並在到期前 5 天自動發 LINE 通知你更新。
           </li>
         </ol>
 
