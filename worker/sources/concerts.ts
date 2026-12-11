@@ -331,6 +331,8 @@ export const fetchExpoLineupCandidates = async (
   const seenUrls = new Set<string>();
   const recentBing = bingItems.filter((item) => isRecentArticle(item.pubDate, nowMs));
   stats.recentBingItems = recentBing.length;
+  for (const it of bingItems.slice(0, 5)) console.log(`[probe] bing ${it.pubDate} ${it.title.slice(0, 40)} ${it.link.slice(0, 90)}`);
+  for (const it of googleItems.slice(0, 5)) console.log(`[probe] google ${it.pubDate} ${it.title.slice(0, 40)}`);
   for (const item of recentBing) {
     if (stats.articlesRead + stats.articleFailures >= maxArticles) break;
     const url = resolveNewsLink(item.link);
