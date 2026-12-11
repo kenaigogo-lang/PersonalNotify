@@ -130,7 +130,15 @@ export const evaluateWishlistQuote = (params: {
   return { updated, card };
 };
 
-/** 查價失敗：保留舊價格不動，只累計失敗次數；剛好跨過門檻時回傳 crossedThreshold 以便提醒一次 */
+/** 曾經查到過價格（從沒查到過的多半是尚未開賣，不算異常） */
+export const hasKnownPrice = (item: Pick<WishlistGameRecord, 'currentBestPriceTwd'>): boolean =>
+  typeof item.currentBestPriceTwd === 'number';
+
+/**
+ * 查價失敗：保留舊價格不動，只累計失敗次數。
+ * 曾經查到過價格的遊戲剛好跨過門檻時回傳 crossedThreshold，以便提醒一次；
+ * 從沒查到過價格的（通常是尚未開賣）只累計，不提醒。
+ */
 export const recordPriceFetchFailure = (
   item: WishlistGameRecord
 ): { updated: WishlistGameRecord; crossedThreshold: boolean } => {
@@ -138,7 +146,8 @@ export const recordPriceFetchFailure = (
   const next = prev + 1;
   return {
     updated: { ...item, priceFetchFailCount: next },
-    crossedThreshold: prev < PRICE_FAIL_ALERT_THRESHOLD && next >= PRICE_FAIL_ALERT_THRESHOLD,
+    crossedThreshold:
+      hasKnownPrice(item) && prev < PRICE_FAIL_ALERT_THRESHOLD && next >= PRICE_FAIL_ALERT_THRESHOLD,
   };
 };
 

@@ -416,7 +416,7 @@ export function WishlistPage({
                             已從{item.source === 'psn' ? ' PSN ' : ' Steam '}願望清單移除，停止追蹤
                           </span>
                         )}
-                        {(item.priceFetchFailCount || 0) >= 3 && (
+                        {(item.priceFetchFailCount || 0) >= 3 && typeof item.currentBestPriceTwd === 'number' && (
                           <span className="pn-badge warn">連續 {item.priceFetchFailCount} 次查不到價格</span>
                         )}
                       </div>

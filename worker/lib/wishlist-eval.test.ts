@@ -127,6 +127,16 @@ describe('recordPriceFetchFailure', () => {
     const four = recordPriceFetchFailure(three.updated);
     expect(four.crossedThreshold).toBe(false);
   });
+
+  it('never alerts for a game that has never had a price (likely not released yet)', () => {
+    let item = baseItem();
+    for (let i = 0; i < 5; i += 1) {
+      const res = recordPriceFetchFailure(item);
+      expect(res.crossedThreshold).toBe(false);
+      item = res.updated;
+    }
+    expect(item.priceFetchFailCount).toBe(5);
+  });
 });
 
 describe('markRemovedFromSource', () => {
