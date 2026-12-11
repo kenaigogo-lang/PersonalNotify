@@ -295,10 +295,24 @@ export const fetchPsStoreTwPrice = async (
       },
       signal: AbortSignal.timeout(12_000),
     });
-    if (!res.ok) return null;
+    const kind = targetUrl.includes('/product/') ? 'product' : targetUrl.includes('/concept/') ? 'concept' : 'search';
+    if (!res.ok) {
+      console.warn(`[PS Store] ${kind} 頁 HTTP ${res.status}：${item.title}`);
+      return null;
+    }
     const html = await res.text();
-    return parsePsStoreNextDataPrice(html, targetUrl, item.title);
-  } catch {
+    const quote = parsePsStoreNextDataPrice(html, targetUrl, item.title);
+    if (!quote) {
+      // 診斷用：說明頁面結構，方便判斷是被擋還是商店改版
+      console.warn(
+        `[PS Store] ${kind} 頁解析不到價格：${item.title}（長度 ${html.length}，` +
+          `NEXT_DATA=${/__NEXT_DATA__/.test(html)}，basePrice=${/basePrice/.test(html)}，` +
+          `ld+json=${/application\/ld\+json/.test(html)}，price字樣=${/"price"\s*:/.test(html)}）`
+      );
+    }
+    return quote;
+  } catch (err) {
+    console.warn(`[PS Store] 查價例外：${item.title}（${(err as Error).message}）`);
     return null;
   }
 };
