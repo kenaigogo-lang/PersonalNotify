@@ -1,6 +1,5 @@
 /**
- * 展覽名單搜尋用的純函式：從新聞全文找出提到哪些追蹤中的偶像，
- * 讓「紅人展女優名單公布」這類標題沒寫她名字的文章也能交給 Gemini 判斷。
+ * 展覽名單搜尋用的純函式：從展覽新聞的標題與摘要找出提到哪些追蹤中的偶像。
  */
 
 export interface MentionTarget {
@@ -19,45 +18,6 @@ export interface ArtistMention {
 
 /** 搜尋展覽名單文章用的關鍵字（台北國際成人展 2026 起改名台北國際紅人展，英文簡稱都是 TRE） */
 export const EXPO_LINEUP_QUERY = '(紅人展 OR 成人展 OR TRE展 OR "TRE 台北") (女優 OR 名單 OR 簽名會 OR 來台)';
-
-/** Bing 新聞 RSS 的連結是 bing.com/news/apiclick.aspx?...&url=原文網址，取出原文網址；其他連結原樣回傳 */
-export const resolveNewsLink = (link: string): string | null => {
-  let parsed: URL;
-  try {
-    parsed = new URL(link);
-  } catch {
-    return null;
-  }
-  if (/(^|\.)bing\.com$/i.test(parsed.hostname)) {
-    const target = parsed.searchParams.get('url');
-    if (!target) return null;
-    try {
-      const inner = new URL(target);
-      if (inner.protocol !== 'https:' && inner.protocol !== 'http:') return null;
-      return inner.toString();
-    } catch {
-      return null;
-    }
-  }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
-  return parsed.toString();
-};
-
-/** 把新聞頁 HTML 轉成純文字（去掉 script/style/標籤），只用來找名字 */
-export const htmlToPlainText = (html: string): string =>
-  html
-    .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style\b[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<noscript\b[\s\S]*?<\/noscript>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/\s+/g, ' ')
-    .trim();
 
 const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 

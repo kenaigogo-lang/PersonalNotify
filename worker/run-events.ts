@@ -60,7 +60,7 @@ const main = async () => {
   let lastGeminiError = '';
   let artistFailures = 0;
 
-  // 偶像類別：每輪搜一次紅人展／成人展名單新聞，讀全文找出提到誰（標題沒寫她名字也抓得到）
+  // 偶像類別：每輪搜一次紅人展／成人展名單新聞，找出標題或摘要提到誰（用她自己的名字搜不一定排得到）
   const idolArtists = activeArtists.filter((a) => a.category === 'idol');
   let expoByArtist = new Map<string, CandidateArticle[]>();
   if (idolArtists.length > 0) {
@@ -68,7 +68,7 @@ const main = async () => {
       const expo = await fetchExpoLineupCandidates(idolArtists);
       expoByArtist = expo.byArtist;
       console.log(
-        `[run-events] 展覽名單搜尋：新聞 ${expo.stats.rssItems} 則（Bing ${expo.stats.bingItems}，30 天內 ${expo.stats.recentBingItems}；Google ${expo.stats.googleItems}），讀全文 ${expo.stats.articlesRead} 篇（失敗 ${expo.stats.articleFailures}），提到追蹤偶像 ${expo.stats.mentions} 次`
+        `[run-events] 展覽名單搜尋：新聞 ${expo.stats.newsItems} 則（30 天內 ${expo.stats.recentItems}），提到追蹤偶像 ${expo.stats.mentions} 次`
       );
     } catch (err) {
       console.warn('[run-events] 展覽名單搜尋失敗，略過：', err);
@@ -78,7 +78,7 @@ const main = async () => {
   for (const artist of activeArtists) {
     try {
       const own = await collectArtistCandidates(artist);
-      const expoExtra = (expoByArtist.get(artist.id) || []).filter((c) => !own.some((o) => o.url === c.url));
+      const expoExtra = (expoByArtist.get(artist.id) || []).filter((c) => !own.some((o) => o.hash === c.hash));
       const candidates = [...own, ...expoExtra];
       const freshCandidates = candidates.filter((c) => !seenArticles.has(c.hash));
       // 還留在來源上的舊文章刷新時間，30 天內不會再送 Gemini

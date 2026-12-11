@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findArtistMentions, htmlToPlainText, isRecentArticle, resolveNewsLink } from './expo-lineup.js';
+import { findArtistMentions, isRecentArticle } from './expo-lineup.js';
 
 const idols = [
   { id: 'a1', name: '河北彩花', aliases: ['Saika Kawakita', '河北彩伽'] },
@@ -8,7 +8,7 @@ const idols = [
 ];
 
 describe('findArtistMentions', () => {
-  it('finds idols named only in the article body, with an excerpt', () => {
+  it('finds idols named in an expo lineup headline, with an excerpt', () => {
     const text = '2026 台北國際紅人展名單公布，首日將有河北彩花、瀨戶環奈等人到場簽名。';
     const found = findArtistMentions(text, idols);
     expect(found.map((f) => f.artistId)).toEqual(['a1']);
@@ -27,28 +27,6 @@ describe('findArtistMentions', () => {
 
   it('returns nothing when no tracked idol is mentioned', () => {
     expect(findArtistMentions('紅人展售票資訊一次看', idols)).toEqual([]);
-  });
-});
-
-describe('resolveNewsLink', () => {
-  it('extracts the article address from a Bing news link', () => {
-    const link =
-      'http://www.bing.com/news/apiclick.aspx?ref=FexRss&aid=&tid=abc&url=https%3a%2f%2fwww.example.com%2fnews%2f123&c=1';
-    expect(resolveNewsLink(link)).toBe('https://www.example.com/news/123');
-  });
-
-  it('keeps ordinary links and rejects other schemes', () => {
-    expect(resolveNewsLink('https://news.example.tw/a/1')).toBe('https://news.example.tw/a/1');
-    expect(resolveNewsLink('http://www.bing.com/news/apiclick.aspx?url=javascript%3aalert(1)')).toBeNull();
-    expect(resolveNewsLink('not a url')).toBeNull();
-  });
-});
-
-describe('htmlToPlainText', () => {
-  it('drops scripts, styles and tags', () => {
-    const html = '<html><script>var x="河北彩花";</script><style>p{}</style><p>紅人展&nbsp;<b>本庄鈴</b></p></html>';
-    const text = htmlToPlainText(html);
-    expect(text).toBe('紅人展 本庄鈴');
   });
 });
 

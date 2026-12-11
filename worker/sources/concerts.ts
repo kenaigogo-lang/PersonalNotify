@@ -1,12 +1,6 @@
 import type { TrackedArtist } from '../../shared/types.js';
 import { isExcludedByArtistKeywords, simpleStableHash } from '../../shared/events.js';
-import {
-  EXPO_LINEUP_QUERY,
-  findArtistMentions,
-  htmlToPlainText,
-  isRecentArticle,
-  resolveNewsLink,
-} from '../../shared/expo-lineup.js';
+import { EXPO_LINEUP_QUERY, findArtistMentions, isRecentArticle } from '../../shared/expo-lineup.js';
 
 export interface CandidateArticle {
   hash: string;
@@ -236,126 +230,62 @@ export const collectArtistCandidates = async (artist: TrackedArtist): Promise<Ca
   return Array.from(dedup.values());
 };
 
-const FETCH_HEADERS = {
-  'user-agent': 'Mozilla/5.0 (compatible; PersonalNotifyBot/1.0)',
-  'accept-language': 'zh-TW,zh;q=0.9,en;q=0.8',
-};
-
-const fetchRss = async (url: string) => {
-  try {
-    const res = await fetch(url, { headers: FETCH_HEADERS, signal: AbortSignal.timeout(12_000) });
-    if (!res.ok) {
-      console.warn(`[expo] RSS HTTP ${res.status}：${new URL(url).hostname}`);
-      return [];
-    }
-    return parseGoogleNewsRss(await res.text());
-  } catch (err) {
-    console.warn(`[expo] RSS 讀取失敗：${new URL(url).hostname} ${(err as Error).message}`);
-    return [];
-  }
-};
-
 export interface ExpoLineupStats {
-  rssItems: number;
-  bingItems: number;
-  googleItems: number;
-  recentBingItems: number;
-  articlesRead: number;
-  articleFailures: number;
+  newsItems: number;
+  recentItems: number;
   mentions: number;
 }
 
 /**
  * 來源 4（只給偶像類別）：每輪搜尋一次紅人展／成人展名單新聞，
- * 讀新聞全文找出提到哪幾位追蹤中的偶像，標題沒寫她名字也抓得到。
- * Bing 新聞 RSS 的連結可以直接連到原文，Google News RSS 的連結不行，所以全文只讀 Bing 的；
- * Google News 的結果只比對標題和摘要。失敗一律略過，不影響其他來源。
+ * 比對標題與摘要裡提到哪幾位追蹤中的偶像（例如「參展女優包括波多野結衣、河北彩花等」），
+ * 這類新聞用她自己的名字搜不一定排得到前面。失敗一律略過，不影響其他來源。
  */
 export const fetchExpoLineupCandidates = async (
   idols: TrackedArtist[],
-  options: { maxArticles?: number; nowMs?: number } = {}
+  options: { nowMs?: number } = {}
 ): Promise<{ byArtist: Map<string, CandidateArticle[]>; stats: ExpoLineupStats }> => {
   const byArtist = new Map<string, CandidateArticle[]>();
-  const stats: ExpoLineupStats = {
-    rssItems: 0,
-    bingItems: 0,
-    googleItems: 0,
-    recentBingItems: 0,
-    articlesRead: 0,
-    articleFailures: 0,
-    mentions: 0,
-  };
+  const stats: ExpoLineupStats = { newsItems: 0, recentItems: 0, mentions: 0 };
   if (idols.length === 0) return { byArtist, stats };
 
   const nowMs = options.nowMs ?? Date.now();
-  const maxArticles = options.maxArticles ?? 10;
+  const q = encodeURIComponent(`${EXPO_LINEUP_QUERY} when:30d`);
+  const res = await fetch(`https://news.google.com/rss/search?q=${q}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant`, {
+    headers: { 'user-agent': 'PersonalNotifyBot/1.0 (+https://github.com/kenaigogo-lang/PersonalNotify)' },
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!res.ok) {
+    console.warn(`[expo] Google News HTTP ${res.status}`);
+    return { byArtist, stats };
+  }
+  const items = parseGoogleNewsRss(await res.text());
+  stats.newsItems = items.length;
+
   const targets = idols.map((a) => ({ id: a.id, name: a.name, aliases: a.aliases }));
   const artistById = new Map(idols.map((a) => [a.id, a]));
 
-  const add = (artistId: string, item: Omit<CandidateArticle, 'hash' | 'artistId' | 'artistName' | 'source'>) => {
-    const artist = artistById.get(artistId);
-    if (!artist) return;
-    if (isExcludedByArtistKeywords(`${item.title} ${item.snippet || ''}`, artist.excludeKeywords)) return;
-    const list = byArtist.get(artistId) || [];
-    const hash = `expo_${simpleStableHash(`${artistId}|${item.url}`)}`;
-    if (list.some((c) => c.hash === hash)) return;
-    list.push({ ...item, hash, artistId, artistName: artist.name, source: 'expo_lineup' });
-    byArtist.set(artistId, list);
-    stats.mentions++;
-  };
-
-  const q = encodeURIComponent(EXPO_LINEUP_QUERY);
-  const [bingItems, googleItems] = await Promise.all([
-    fetchRss(`https://www.bing.com/news/search?q=${q}&format=rss&setlang=zh-TW&cc=TW&mkt=zh-TW`),
-    fetchRss(`https://news.google.com/rss/search?q=${encodeURIComponent(`${EXPO_LINEUP_QUERY} when:30d`)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant`),
-  ]);
-  stats.rssItems = bingItems.length + googleItems.length;
-  stats.bingItems = bingItems.length;
-  stats.googleItems = googleItems.length;
-
-  // Google News：只看標題與摘要
-  for (const item of googleItems) {
+  for (const item of items) {
     if (!isRecentArticle(item.pubDate, nowMs)) continue;
+    stats.recentItems++;
     const text = `${item.title} ${item.description || ''}`;
     for (const m of findArtistMentions(text, targets)) {
-      add(m.artistId, {
+      const artist = artistById.get(m.artistId);
+      if (!artist || isExcludedByArtistKeywords(text, artist.excludeKeywords)) continue;
+      const list = byArtist.get(artist.id) || [];
+      list.push({
+        // 跟一般搜尋用同一種編號，同一篇報導不會重複送 Gemini
+        hash: `gn_${simpleStableHash(`${artist.id}|${item.title.toLowerCase()}`)}`,
+        artistId: artist.id,
+        artistName: artist.name,
+        source: 'expo_lineup',
         title: item.title,
         url: item.link,
         publishedAt: item.pubDate,
         snippet: `展覽名單相關報導：${m.excerpt}`,
       });
-    }
-  }
-
-  // Bing：讀原文全文
-  const seenUrls = new Set<string>();
-  const recentBing = bingItems.filter((item) => isRecentArticle(item.pubDate, nowMs));
-  stats.recentBingItems = recentBing.length;
-  for (const item of recentBing) {
-    if (stats.articlesRead + stats.articleFailures >= maxArticles) break;
-    const url = resolveNewsLink(item.link);
-    if (!url || seenUrls.has(url)) continue;
-    seenUrls.add(url);
-
-    let bodyText = '';
-    try {
-      const res = await fetch(url, { headers: FETCH_HEADERS, signal: AbortSignal.timeout(10_000) });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      bodyText = htmlToPlainText(await res.text());
-      stats.articlesRead++;
-    } catch (err) {
-      stats.articleFailures++;
-      console.warn(`[expo] 讀取全文失敗：${new URL(url).hostname} ${(err as Error).message}`);
-    }
-
-    const text = `${item.title} ${item.description || ''} ${bodyText}`;
-    for (const m of findArtistMentions(text, targets)) {
-      add(m.artistId, {
-        title: item.title,
-        url,
-        publishedAt: item.pubDate,
-        snippet: `展覽名單相關報導（全文提到${m.matched}）：${m.excerpt}`,
-      });
+      byArtist.set(artist.id, list);
+      stats.mentions++;
     }
   }
 
