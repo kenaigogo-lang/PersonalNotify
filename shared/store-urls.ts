@@ -32,6 +32,15 @@ export const extractNpssoToken = (raw: string): string | null => {
  * - PS5：productId（例如 HP0177-PPSA...）或 conceptId（例如 /concept/10008736）
  * - Steam：AppID（例如 /app/1245620/）
  */
+/** 從一段文字（可含多個 eShop 網址，以空白或換行分隔）取出所有 Switch 14 碼商品編號，依出現順序去重 */
+export const extractSwitchNsuids = (input: string): string[] => {
+  const out: string[] = [];
+  for (const m of input.matchAll(/(?:D)?(700\d{11})(?!\d)/gi)) {
+    if (!out.includes(m[1])) out.push(m[1]);
+  }
+  return out;
+};
+
 export const parseStoreUrlOrId = (input: string): Partial<ExternalGameIds> & { storeUrl?: string } => {
   const trimmed = input.trim();
   if (!trimmed) return {};

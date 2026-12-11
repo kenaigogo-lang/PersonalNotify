@@ -47,6 +47,10 @@ export interface ExternalGameIds {
   psnConceptId?: string;
   psnProductId?: string;
   switchNsuid?: string;
+  /** 各區實際查得到價格的 Switch 商品編號（日本、台港、美墨各用不同編號） */
+  switchNsuidByRegion?: Partial<Record<SwitchRegion, string>>;
+  /** 使用者另外貼上的其他區 Switch 商品編號，排程會自動判斷屬於哪一區 */
+  switchExtraNsuids?: string[];
   igdbId?: number;
 }
 
@@ -74,6 +78,13 @@ export interface PriceHistoryPoint {
   priceTwd: number;
   discountPercent: number;
   region?: string;
+}
+
+export interface SwitchRegionPriceSummary {
+  region: SwitchRegion;
+  currentPriceTwd: number;
+  regularPriceTwd: number;
+  discountPercent: number;
 }
 
 export interface WishlistGameRecord {
@@ -105,6 +116,10 @@ export interface WishlistGameRecord {
   priceFetchFailCount?: number | null;
   /** 已從 Steam／PSN 願望清單移除的時間；有值時停止查價與通知 */
   removedFromSourceAt?: number | null;
+  /** Switch：這次各區查到的價格（換算台幣） */
+  switchRegionPrices?: SwitchRegionPriceSummary[] | null;
+  /** Switch：使用者勾選但這次查不到價格的區域 */
+  switchMissingRegions?: SwitchRegion[] | null;
   muted?: boolean;
   addedAt: number;
   updatedAt?: number;

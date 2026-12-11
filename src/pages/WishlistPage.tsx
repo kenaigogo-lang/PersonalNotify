@@ -15,7 +15,7 @@ import {
   PSN_WISHLIST_CONSOLE_SNIPPET,
   toPsnWishlistRecord,
 } from '../../shared/psn-wishlist-import';
-import { parseStoreUrlOrId } from '../../shared/store-urls';
+import { extractSwitchNsuids, parseStoreUrlOrId } from '../../shared/store-urls';
 import { searchGamesOnline } from '../services/api';
 import { createDocId } from '../services/firebase';
 import { useUi } from '../theme';
@@ -49,6 +49,7 @@ export function WishlistPage({
   const [addPlatform, setAddPlatform] = useState<GamePlatform>('SWITCH');
   const [queryText, setQueryText] = useState('');
   const [storeUrlInput, setStoreUrlInput] = useState('');
+  const [extraNsuidInput, setExtraNsuidInput] = useState<Record<string, string>>({});
   const [targetPrice, setTargetPrice] = useState('');
   const [minDiscount, setMinDiscount] = useState(String(defaultMinDiscount || 30));
   const [searching, setSearching] = useState(false);
@@ -129,6 +130,7 @@ export function WishlistPage({
     if (!cleanTitle) return;
 
     const parsedStore = parseStoreUrlOrId(storeUrlInput);
+    const switchNsuids = input.platform === 'SWITCH' ? extractSwitchNsuids(storeUrlInput) : [];
     const resolvedSteamId = input.steamAppId ?? parsedStore.steamAppId;
 
     const id =
@@ -146,6 +148,7 @@ export function WishlistPage({
         ...(resolvedSteamId ? { steamAppId: resolvedSteamId } : {}),
         ...(input.igdbId ? { igdbId: input.igdbId } : {}),
         ...(parsedStore.switchNsuid ? { switchNsuid: parsedStore.switchNsuid } : {}),
+        ...(switchNsuids.length > 1 ? { switchExtraNsuids: switchNsuids.slice(1) } : {}),
         ...(parsedStore.psnProductId ? { psnProductId: parsedStore.psnProductId } : {}),
         ...(parsedStore.psnConceptId ? { psnConceptId: parsedStore.psnConceptId } : {}),
         ...(parsedStore.psnTitleId ? { psnTitleId: parsedStore.psnTitleId } : {}),
@@ -167,6 +170,39 @@ export function WishlistPage({
       setTargetPrice('');
       setSearchResults([]);
       setFeedback(`已加入願望清單：「${cleanTitle}」(${PLATFORM_LABEL[input.platform]})`);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  /** Switch：補上其他區的 eShop 網址或商品編號，排程會自動判斷是哪一區 */
+  const handleAddSwitchNsuids = async (item: WishlistGameRecord) => {
+    const ids = extractSwitchNsuids(extraNsuidInput[item.id] || '');
+    if (ids.length === 0) {
+      setFeedback('沒有在貼上的內容裡找到 14 碼 Switch 商品編號（700 開頭）。');
+      return;
+    }
+    const existing = new Set([
+      item.externalIds?.switchNsuid,
+      ...(item.externalIds?.switchExtraNsuids || []),
+      ...Object.values(item.externalIds?.switchNsuidByRegion || {}),
+    ]);
+    const added = ids.filter((id) => !existing.has(id));
+    if (added.length === 0) {
+      setFeedback('這些商品編號已經在追蹤了。');
+      return;
+    }
+    setBusyId(item.id);
+    try {
+      await onAddOrUpdate({
+        ...item,
+        externalIds: {
+          ...item.externalIds,
+          switchExtraNsuids: [...(item.externalIds?.switchExtraNsuids || []), ...added],
+        },
+      });
+      setExtraNsuidInput((prev) => ({ ...prev, [item.id]: '' }));
+      setFeedback(`已幫「${item.title}」加入 ${added.length} 組商品編號，下次排程會查這些區的價格。`);
     } finally {
       setBusyId(null);
     }
@@ -268,7 +304,7 @@ export function WishlistPage({
         <div className="pn-row" style={{ marginTop: 10 }}>
           <div className="pn-field">
             <label htmlFor="wish-store-url">
-              商店網址或 Switch 14 碼 NSUID（選填，貼上可讓 PS5 / Switch 跨區查價 100% 精準）
+              商店網址或 Switch 14 碼 NSUID（選填；Switch 日本、台港、美墨的編號不同，可貼多區網址，用空白分隔）
             </label>
             <input
               id="wish-store-url"
@@ -457,6 +493,27 @@ export function WishlistPage({
                           最低價區域：{regionMeta.label}（{regionMeta.paymentHint}）
                         </div>
                       )}
+                      {item.platform === 'SWITCH' && (item.switchRegionPrices || []).length > 1 && (
+                        <div>
+                          各區價格：
+                          {(item.switchRegionPrices || [])
+                            .map(
+                              (p) =>
+                                `${SWITCH_REGIONS[p.region]?.label ?? p.region} NT$${Math.round(p.currentPriceTwd).toLocaleString()}` +
+                                (p.discountPercent > 0 ? `（-${p.discountPercent}%）` : '')
+                            )
+                            .join('、')}
+                        </div>
+                      )}
+                      {item.platform === 'SWITCH' && (item.switchMissingRegions || []).length > 0 && (
+                        <div>
+                          查不到：
+                          {(item.switchMissingRegions || [])
+                            .map((r) => SWITCH_REGIONS[r]?.label ?? r)
+                            .join('、')}
+                          （可在下方貼上該區 eShop 網址補上）
+                        </div>
+                      )}
                       <div>
                         提醒門檻：
                         {item.targetPriceTwd ? ` ≤ NT$${item.targetPriceTwd} 或` : ''} 折扣 ≥{' '}
@@ -465,6 +522,27 @@ export function WishlistPage({
                       </div>
                     </div>
                   </div>
+
+                  {item.platform === 'SWITCH' && (
+                    <div className="pn-row" style={{ marginTop: 8 }}>
+                      <input
+                        className={ui.input}
+                        placeholder="補上其他區 eShop 網址或 14 碼編號"
+                        value={extraNsuidInput[item.id] || ''}
+                        onChange={(e) =>
+                          setExtraNsuidInput((prev) => ({ ...prev, [item.id]: e.target.value }))
+                        }
+                      />
+                      <button
+                        type="button"
+                        className={ui.btn}
+                        disabled={busyId === item.id || (extraNsuidInput[item.id] || '').trim() === ''}
+                        onClick={() => void handleAddSwitchNsuids(item)}
+                      >
+                        加入
+                      </button>
+                    </div>
+                  )}
 
                   <div className="pn-actions">
                     <button
