@@ -171,8 +171,6 @@ export interface NotifyConfig {
   updatedAt?: number;
 }
 
-export const DEFAULT_LINE_USER_ID = 'U32ac8f3e19705ed51c36f6b8c7bb2830';
-
 export const STARTER_ARTISTS: Omit<TrackedArtist, 'id' | 'createdAt'>[] = [
   {
     name: 'LiSA',

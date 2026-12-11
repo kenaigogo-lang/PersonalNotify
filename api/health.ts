@@ -8,6 +8,7 @@ export const GET = handle(async () => {
       firebaseProjectId: Boolean(env('FIREBASE_PROJECT_ID')),
       lineChannelAccessToken: Boolean(env('LINE_CHANNEL_ACCESS_TOKEN')),
       lineUserId: Boolean(env('LINE_USER_ID')),
+      ownerAllowlist: Boolean(env('ALLOWED_UIDS')),
       igdbConfigured: Boolean(env('IGDB_CLIENT_ID') && env('IGDB_CLIENT_SECRET')),
     },
   });
