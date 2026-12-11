@@ -37,7 +37,10 @@ const main = async () => {
   ]);
   let skippedSeen = 0;
 
-  const activeArtists = artists.filter((a) => a.enabled);
+  const activeArtists = artists
+    .filter((a) => a.enabled)
+    // 暫時測試用（不合併）：試跑時把簡介寫 AV 女優的人當成偶像類別
+    .map((a) => (dryRun && /AV\s*女優/.test(a.description || '') ? { ...a, category: 'idol' as const } : a));
   if (activeArtists.length === 0) {
     console.log('[run-events] 目前沒有啟用中的追蹤藝人，結束排程。');
     return;
