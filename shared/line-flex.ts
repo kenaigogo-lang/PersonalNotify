@@ -1,4 +1,4 @@
-import type { DealCardItem, EventType, TrackedEvent } from './types.js';
+import type { DealCardItem, EventReminderKind, EventType, TrackedEvent } from './types.js';
 import { PLATFORM_LABEL } from './types.js';
 
 export interface LineFlexMessage {
@@ -390,7 +390,14 @@ const EVENT_TYPE_LABEL: Record<EventType, string> = {
   concert: '演唱會',
   fanmeeting: '見面會',
   festival: '音樂祭',
+  competition: '比賽',
+  appearance: '出席活動',
   other: '實體活動',
+};
+
+const EVENT_TYPE_EMOJI: Partial<Record<EventType, string>> = {
+  competition: '🏅',
+  appearance: '✨',
 };
 
 const formatTaipeiTime = (iso?: string): string => {
@@ -554,7 +561,7 @@ export const buildEventsNewFlex = (events: TrackedEvent[], appBaseUrl?: string):
     buildEventBubble(
       ev,
       '#1F2937',
-      `🎤 台灣北部新活動・${EVENT_TYPE_LABEL[ev.eventType] || '活動'}`,
+      `${EVENT_TYPE_EMOJI[ev.eventType] || '🎤'} 台灣北部新活動・${EVENT_TYPE_LABEL[ev.eventType] || '活動'}`,
       ev.artistName,
       appBaseUrl
     )
@@ -579,20 +586,27 @@ export const buildEventsNewFlex = (events: TrackedEvent[], appBaseUrl?: string):
   };
 };
 
-/** 開賣前 24 小時 / 開賣前 1 小時搶票警報卡片 */
+const REMINDER_STYLE: Record<EventReminderKind, { badge: string; bg: string; isSale: boolean }> = {
+  before_1h: { badge: '🚨 1 小時內開賣！準備搶票', bg: '#DC2626', isSale: true },
+  before_1d: { badge: '⏰ 明天開賣！搶票提前提醒', bg: '#D97706', isSale: true },
+  event_tomorrow: { badge: '📅 明天就是活動日', bg: '#2563EB', isSale: false },
+  event_today: { badge: '📅 今天就是活動日', bg: '#2563EB', isSale: false },
+};
+
+const reminderSubtitle = (event: TrackedEvent, kind: EventReminderKind): string =>
+  `${event.artistName} ${REMINDER_STYLE[kind].isSale ? '搶票提醒' : '活動提醒'}`;
+
+/** 開賣前 24 小時 / 開賣前 1 小時搶票警報卡片；沒有開賣時間的活動則是活動前一天／當天提醒 */
 export const buildEventReminderFlex = (
   event: TrackedEvent,
-  kind: 'before_1d' | 'before_1h',
+  kind: EventReminderKind,
   appBaseUrl?: string
 ): LineFlexMessage => {
-  const isUrgent = kind === 'before_1h';
-  const badge = isUrgent ? '🚨 1 小時內開賣！準備搶票' : '⏰ 明天開賣！搶票提前提醒';
-  const headerBg = isUrgent ? '#DC2626' : '#D97706';
-
+  const { badge, bg } = REMINDER_STYLE[kind];
   return {
     type: 'flex',
     altText: `${badge}【${event.artistName}】${event.title.slice(0, 40)}`,
-    contents: buildEventBubble(event, headerBg, badge, `${event.artistName} 搶票提醒`, appBaseUrl),
+    contents: buildEventBubble(event, bg, badge, reminderSubtitle(event, kind), appBaseUrl),
   };
 };
 
@@ -601,7 +615,7 @@ export const buildEventReminderFlex = (
  * 只有一筆時跟單筆卡片相同；多筆時用 Carousel，最多 10 張。
  */
 export const buildEventRemindersFlex = (
-  reminders: Array<{ event: TrackedEvent; kind: 'before_1d' | 'before_1h' }>,
+  reminders: Array<{ event: TrackedEvent; kind: EventReminderKind }>,
   appBaseUrl?: string
 ): LineFlexMessage => {
   const sorted = [...reminders]
@@ -609,21 +623,15 @@ export const buildEventRemindersFlex = (
     .slice(0, 10);
   if (sorted.length === 1) return buildEventReminderFlex(sorted[0].event, sorted[0].kind, appBaseUrl);
 
-  const bubbles = sorted.map(({ event, kind }) => {
-    const isUrgent = kind === 'before_1h';
-    return buildEventBubble(
-      event,
-      isUrgent ? '#DC2626' : '#D97706',
-      isUrgent ? '🚨 1 小時內開賣！準備搶票' : '⏰ 明天開賣！搶票提前提醒',
-      `${event.artistName} 搶票提醒`,
-      appBaseUrl
-    );
-  });
+  const bubbles = sorted.map(({ event, kind }) =>
+    buildEventBubble(event, REMINDER_STYLE[kind].bg, REMINDER_STYLE[kind].badge, reminderSubtitle(event, kind), appBaseUrl)
+  );
   const urgent = sorted.filter((r) => r.kind === 'before_1h').length;
+  const allSale = sorted.every((r) => REMINDER_STYLE[r.kind].isSale);
   const names = sorted.map((r) => r.event.artistName).slice(0, 3).join('、');
   return {
     type: 'flex',
-    altText: `${urgent > 0 ? '🚨' : '⏰'} ${sorted.length} 筆搶票提醒（${names}）`,
+    altText: `${urgent > 0 ? '🚨' : '⏰'} ${sorted.length} 筆${allSale ? '搶票' : '活動'}提醒（${names}）`,
     contents: { type: 'carousel', contents: bubbles },
   };
 };

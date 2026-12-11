@@ -49,18 +49,26 @@ export const parseGoogleNewsRss = (
   return items;
 };
 
-/** 來源 1：Google News RSS（過去 14 天內的台灣活動／演唱會／見面會／售票新聞） */
-export const fetchGoogleNewsCandidates = async (
-  artist: TrackedArtist
-): Promise<CandidateArticle[]> => {
+const ENTERTAINER_EVENT_TERMS = '(演唱會 OR 見面會 OR 專場 OR 簽唱會 OR 音樂祭 OR 售票 OR 來台 OR 台北 OR 新北 OR 桃園)';
+const ATHLETE_EVENT_TERMS =
+  '(比賽 OR 出賽 OR 公開賽 OR 錦標賽 OR 全運 OR 全大運 OR 代言 OR 出席 OR 見面會 OR 簽名會 OR 台北 OR 新北 OR 桃園)';
+
+/** Google News 搜尋字串：運動員用比賽／出席類關鍵字，其他類別用演唱會類關鍵字 */
+export const buildGoogleNewsQuery = (artist: Pick<TrackedArtist, 'name' | 'aliases' | 'category'>): string => {
   const names = [artist.name, ...artist.aliases.slice(0, 2)]
     .map((n) => n.trim())
     .filter(Boolean)
     .map((n) => `"${n}"`);
-
   const nameQuery = names.length > 1 ? `(${names.join(' OR ')})` : names[0];
-  const eventTerms = '(演唱會 OR 見面會 OR 專場 OR 簽唱會 OR 音樂祭 OR 售票 OR 來台 OR 台北 OR 新北 OR 桃園)';
-  const q = `${nameQuery} ${eventTerms} when:14d`;
+  const eventTerms = artist.category === 'athlete' ? ATHLETE_EVENT_TERMS : ENTERTAINER_EVENT_TERMS;
+  return `${nameQuery} ${eventTerms} when:14d`;
+};
+
+/** 來源 1：Google News RSS（過去 14 天內的台灣活動新聞；運動員另含比賽與出席活動） */
+export const fetchGoogleNewsCandidates = async (
+  artist: TrackedArtist
+): Promise<CandidateArticle[]> => {
+  const q = buildGoogleNewsQuery(artist);
 
   const url = `https://news.google.com/rss/search?q=${encodeURIComponent(q)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant`;
 

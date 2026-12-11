@@ -125,7 +125,7 @@ export interface WishlistGameRecord {
   updatedAt?: number;
 }
 
-export type ArtistCategory = 'singer' | 'actor' | 'group';
+export type ArtistCategory = 'singer' | 'actor' | 'group' | 'athlete';
 
 export interface TrackedArtist {
   id: string;
@@ -134,6 +134,8 @@ export interface TrackedArtist {
   aliases: string[];
   excludeKeywords: string[];
   officialNewsUrl?: string;
+  /** 運動員專用：項目（例如「田徑 100 公尺跨欄」），用來讓搜尋與 Gemini 判讀更準 */
+  sport?: string;
   imageUrl?: string;
   description?: string;
   enabled: boolean;
@@ -141,7 +143,10 @@ export interface TrackedArtist {
   updatedAt?: number;
 }
 
-export type EventType = 'concert' | 'fanmeeting' | 'festival' | 'other';
+export type EventType = 'concert' | 'fanmeeting' | 'festival' | 'competition' | 'appearance' | 'other';
+
+/** 提醒種類：開賣前 1 天 / 前 1 小時；沒有開賣時間的活動改在活動前一天或當天提醒 */
+export type EventReminderKind = 'before_1d' | 'before_1h' | 'event_tomorrow' | 'event_today';
 
 export interface TrackedEvent {
   id: string;

@@ -136,3 +136,15 @@ describe('buildArtistSearchResults', () => {
     expect(jpLisa?.excludeKeywords).toContain('Lalisa');
   });
 });
+
+describe('inferArtistCategory for athletes', () => {
+  it('recognises athletes from the wiki description', () => {
+    expect(inferArtistCategory({ description: '臺灣女子田徑跨欄選手' })).toBe('athlete');
+    expect(inferArtistCategory({ description: 'Taiwanese hurdler' })).toBe('athlete');
+  });
+
+  it('keeps singers and actors who once played sports as entertainers', () => {
+    expect(inferArtistCategory({ description: '台灣歌手、前籃球選手' })).toBe('singer');
+    expect(inferArtistCategory({ description: '台灣女演員' })).toBe('actor');
+  });
+});

@@ -1,4 +1,4 @@
-import type { TrackedEvent } from './types.js';
+import type { EventReminderKind, TrackedEvent } from './types.js';
 
 const NORTHERN_TAIWAN_PATTERNS = [
   /台[北北]/,
@@ -28,6 +28,16 @@ const NORTHERN_TAIWAN_PATTERNS = [
   /南港展覽館/,
   /新莊體育館/,
   /桃園會展中心/,
+  // 北部運動場館與行政區（新聞常只寫場館或區名）
+  /新莊/,
+  /板橋/,
+  /林口/,
+  /中壢/,
+  /三重/,
+  /天母/,
+  /和平籃球館/,
+  /臺北田徑場|台北田徑場/,
+  /臺北體育館|台北體育館/,
 ];
 
 const NON_NORTHERN_EXCLUSIONS = [
@@ -105,6 +115,40 @@ export const evaluateSaleReminder = (
 
   return null;
 };
+
+/** 從活動日期字串取出第一個日期（支援 2027-06-12、2027/6/12、2027年6月12日、日期區間） */
+export const parseEventStartDate = (eventDate?: string): string | null => {
+  if (!eventDate) return null;
+  const m = eventDate.match(/(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})/);
+  if (!m) return null;
+  const [, y, mo, d] = m;
+  const iso = `${y}-${mo.padStart(2, '0')}-${d.padStart(2, '0')}`;
+  return Number.isFinite(Date.parse(`${iso}T00:00:00+08:00`)) ? iso : null;
+};
+
+/**
+ * 沒有開賣時間的活動（比賽、出席活動、免費見面會等）改用活動日期提醒：
+ * 前一天早上 9 點起提醒「明天」，若錯過則在活動當天中午前提醒「今天」。只提醒一次（共用 notifiedBefore1d）。
+ */
+export const evaluateEventDayReminder = (
+  event: Pick<TrackedEvent, 'ticketSaleTime' | 'eventDate' | 'notifiedBefore1d' | 'dismissed'>,
+  nowMs = Date.now()
+): 'event_tomorrow' | 'event_today' | null => {
+  if (event.dismissed || event.ticketSaleTime || event.notifiedBefore1d) return null;
+  const day = parseEventStartDate(event.eventDate);
+  if (!day) return null;
+  const startMs = Date.parse(`${day}T00:00:00+08:00`);
+  const HOUR = 60 * 60 * 1000;
+  if (nowMs >= startMs - 15 * HOUR && nowMs < startMs) return 'event_tomorrow';
+  if (nowMs >= startMs && nowMs < startMs + 12 * HOUR) return 'event_today';
+  return null;
+};
+
+/** 先看搶票提醒，沒有開賣時間再看活動日提醒 */
+export const evaluateEventReminder = (
+  event: Pick<TrackedEvent, 'ticketSaleTime' | 'eventDate' | 'notifiedBefore1d' | 'notifiedBefore1h' | 'dismissed'>,
+  nowMs = Date.now()
+): EventReminderKind | null => evaluateSaleReminder(event, nowMs) ?? evaluateEventDayReminder(event, nowMs);
 
 /** 產生穩定的簡短雜湊鍵（用於文章去重與事件 ID） */
 export const simpleStableHash = (input: string): string => {

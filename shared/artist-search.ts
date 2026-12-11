@@ -46,8 +46,10 @@ const GROUP_TEXT_RE =
 const ACTOR_TEXT_RE = /演員|女演員|男演員|聲優|配音員|actor|actress|voice actor/i;
 const SINGER_TEXT_RE =
   /歌手|唱作|音樂人|主唱|創作歌手|詞曲|饒舌|rapper|singer|musician|vocalist|songwriter/i;
+const ATHLETE_TEXT_RE =
+  /運動員|選手|田徑|跨欄|短跑|長跑|馬拉松|athlete|sprinter|hurdler|swimmer|footballer|baseball player|basketball player|tennis player|badminton player|table tennis player/i;
 const ARTIST_HINT_RE =
-  /歌手|演員|樂團|團體|組合|藝人|聲優|偶像|音樂人|主持人|舞者|模特兒|唱作|饒舌|配音|singer|actor|actress|band|musician|group|rapper|idol|entertainer|performer|vocalist/i;
+  /運動員|選手|athlete|歌手|演員|樂團|團體|組合|藝人|聲優|偶像|音樂人|主持人|舞者|模特兒|唱作|饒舌|配音|singer|actor|actress|band|musician|group|rapper|idol|entertainer|performer|vocalist/i;
 const NON_ARTIST_WORK_RE =
   /^(?:.*?(?:專輯|單曲|歌曲|電視劇|電影|漫畫|動畫|小說|遊戲|節目|巡迴演唱會|演唱會|音樂節|album|song|single|film|movie|television series|tv series|manga|anime|video game))/i;
 
@@ -107,6 +109,11 @@ export const inferArtistCategory = (params: {
   }
   if (!p31.includes(HUMAN_QID) && GROUP_TEXT_RE.test(fullText) && !ACTOR_TEXT_RE.test(primaryText)) {
     return 'group';
+  }
+
+  // 主要簡介是運動員、又沒有提到演員或歌手身分時，歸為運動員（例如「台灣女子田徑跨欄選手」）
+  if (ATHLETE_TEXT_RE.test(primaryText) && !ACTOR_TEXT_RE.test(primaryText) && !SINGER_TEXT_RE.test(primaryText)) {
+    return 'athlete';
   }
 
   const actorMatch = primaryText.match(ACTOR_TEXT_RE) || fullText.match(ACTOR_TEXT_RE);
