@@ -2,6 +2,7 @@ import { evaluateSaleReminder } from '../shared/events.js';
 import { buildEventReminderFlex } from '../shared/line-flex.js';
 import { loadNotifyConfig, loadTrackedEvents, upsertTrackedEvent } from './lib/firestore.js';
 import { sendLineWithQuota } from './lib/line-push.js';
+import { runWithFailureAlert } from './lib/run-guard.js';
 
 const main = async () => {
   const uid = process.env.TARGET_FIREBASE_UID;
@@ -35,8 +36,6 @@ const main = async () => {
 
     if (res.sent) {
       sentCount += 1;
-      // 同步更新本地 config 計數避免同輪多筆提醒時額度判斷落後
-      config.monthlyLineCount = (config.monthlyLineCount || 0) + 1;
 
       const updated = {
         ...ev,
@@ -50,7 +49,4 @@ const main = async () => {
   console.log(`[run-reminders] 檢查 ${events.length} 筆活動完成，本次送出 ${sentCount} 則搶票提醒。`);
 };
 
-main().catch((err) => {
-  console.error('[run-reminders] 執行失敗：', err);
-  process.exit(1);
-});
+void runWithFailureAlert('run-reminders', main);

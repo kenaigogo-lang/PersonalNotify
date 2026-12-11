@@ -208,3 +208,57 @@ export const savePsnSecret = async (
 };
 
 
+
+const notifyConfigRef = (uid: string) =>
+  getAdminDb().collection('users').doc(uid).collection('notify_config').doc('main');
+
+/**
+ * 以交易遞增本月 LINE 用量，避免多支排程同時寫入時互相覆蓋。
+ * 月份不同時從本次則數重新起算。回傳寫入後的本月用量。
+ */
+export const incrementLineQuota = async (uid: string, month: string, count: number): Promise<number> => {
+  const db = getAdminDb();
+  const ref = notifyConfigRef(uid);
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const data = snap.data() || {};
+    const current = data.monthlyLineMonth === month ? Math.max(0, Number(data.monthlyLineCount) || 0) : 0;
+    const next = current + count;
+    tx.set(ref, { monthlyLineMonth: month, monthlyLineCount: next, updatedAt: Date.now() }, { merge: true });
+    return next;
+  });
+};
+
+/** 若 LINE 官方用量比資料庫記錄的多，就把記錄調高到官方數字（只增不減）。回傳校正後的用量 */
+export const raiseLineQuotaTo = async (uid: string, month: string, used: number): Promise<number> => {
+  const db = getAdminDb();
+  const ref = notifyConfigRef(uid);
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const data = snap.data() || {};
+    const current = data.monthlyLineMonth === month ? Math.max(0, Number(data.monthlyLineCount) || 0) : 0;
+    if (used <= current && data.monthlyLineMonth === month) return current;
+    const next = Math.max(current, used);
+    tx.set(ref, { monthlyLineMonth: month, monthlyLineCount: next, updatedAt: Date.now() }, { merge: true });
+    return next;
+  });
+};
+
+export interface RunHealthEntry {
+  lastFailureAt?: number;
+  lastFailureAlertAt?: number;
+  lastError?: string;
+}
+
+const runHealthRef = (uid: string) =>
+  getAdminDb().collection('users').doc(uid).collection('notify_config').doc('run_health');
+
+export const loadRunHealth = async (uid: string, runName: string): Promise<RunHealthEntry> => {
+  const snap = await runHealthRef(uid).get();
+  const entry = (snap.data() || {})[runName];
+  return entry && typeof entry === 'object' ? (entry as RunHealthEntry) : {};
+};
+
+export const saveRunHealth = async (uid: string, runName: string, patch: RunHealthEntry): Promise<void> => {
+  await runHealthRef(uid).set({ [runName]: patch }, { merge: true });
+};

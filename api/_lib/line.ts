@@ -1,7 +1,6 @@
-import { env, fetchWithTimeout, HttpError } from './auth.js';
+import { env, HttpError } from './auth.js';
 import type { LineFlexMessage } from '../../shared/line-flex.js';
-
-const LINE_PUSH_ENDPOINT = 'https://api.line.me/v2/bot/message/push';
+import { pushLineWithRetry } from '../../shared/line-api.js';
 
 export const normalizeLineUserId = (raw: string): string => raw.trim().replace(/^\/?chat\//i, '');
 
@@ -17,17 +16,11 @@ export const pushLineMessages = async (
     throw new HttpError(400, 'LINE User ID 格式不正確（應為 U 開頭的 33 碼字串）');
   }
 
-  const res = await fetchWithTimeout(LINE_PUSH_ENDPOINT, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({ to, messages }),
-  });
+  // 測試推播重試 1 次並帶 retry key；這則會計入 LINE 官方用量，排程下次推播前會據此校正額度
+  const res = await pushLineWithRetry({ token, to, messages, maxRetries: 1, baseDelayMs: 500, timeoutMs: 4000 });
 
   if (!res.ok) {
-    const detail = await res.text().catch(() => '');
-    throw new HttpError(502, `LINE Push 失敗 (${res.status}): ${detail.slice(0, 200)}`);
+    const what = res.status === 0 ? res.detail : `(${res.status}): ${res.detail}`;
+    throw new HttpError(502, `LINE Push 失敗 ${what}`);
   }
 };

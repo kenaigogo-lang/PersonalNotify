@@ -12,6 +12,7 @@ import {
 } from './lib/firestore.js';
 import { filterAndExtractNorthernEvents } from './lib/gemini.js';
 import { sendLineWithQuota } from './lib/line-push.js';
+import { runWithFailureAlert } from './lib/run-guard.js';
 import { collectArtistCandidates } from './sources/concerts.js';
 
 const main = async () => {
@@ -144,7 +145,4 @@ const main = async () => {
   console.log(`[run-events] 完成！本次新增並通知 ${newlyDetected.length} 筆台灣北部活動。`);
 };
 
-main().catch((err) => {
-  console.error('[run-events] 執行失敗：', err);
-  process.exit(1);
-});
+void runWithFailureAlert('run-events', main);
