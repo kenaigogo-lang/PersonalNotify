@@ -1,7 +1,6 @@
 import { cert, getApps, initializeApp } from 'firebase-admin/app';
 import { getFirestore, type Firestore } from 'firebase-admin/firestore';
 import {
-  DEFAULT_LINE_USER_ID,
   type GamePlatform,
   type GameRankRecord,
   type NotifyConfig,
@@ -65,7 +64,7 @@ export const loadNotifyConfig = async (uid: string): Promise<NotifyConfig> => {
   const month = getCurrentMonthKey();
 
   const defaults: NotifyConfig = {
-    lineUserId: process.env.LINE_USER_ID || DEFAULT_LINE_USER_ID,
+    lineUserId: process.env.LINE_USER_ID || '',
     steamId: process.env.STEAM_ID || '',
     switchRegions: ['TW', 'JP', 'HK', 'US', 'MX'],
     defaultMinDiscount: 30,

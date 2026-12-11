@@ -14,7 +14,6 @@ import {
   writeBatch,
 } from 'firebase/firestore/lite';
 import {
-  DEFAULT_LINE_USER_ID,
   STARTER_ARTISTS,
   type GamePlatform,
   type GameRankRecord,
@@ -103,7 +102,7 @@ export const getGameRankPlayedGames = async (uid: string): Promise<GameRankRecor
 };
 
 export const defaultNotifyConfig = (): NotifyConfig => ({
-  lineUserId: DEFAULT_LINE_USER_ID,
+  lineUserId: '',
   steamId: '',
   switchRegions: ['TW', 'JP', 'HK', 'US', 'MX'],
   defaultMinDiscount: 30,
