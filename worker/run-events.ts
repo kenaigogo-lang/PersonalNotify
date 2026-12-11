@@ -10,7 +10,7 @@ import {
   saveSeenArticleHashes,
   upsertTrackedEvent,
 } from './lib/firestore.js';
-import { filterAndExtractNorthernEvents } from './lib/gemini.js';
+import { filterAndExtractNorthernEvents, GeminiUnavailableError } from './lib/gemini.js';
 import { sendLineWithQuota } from './lib/line-push.js';
 import { runWithFailureAlert } from './lib/run-guard.js';
 import { collectArtistCandidates } from './sources/concerts.js';
@@ -43,6 +43,11 @@ const main = async () => {
   const existingIds = new Set(existingEvents.map((e) => e.id));
   const existingUrls = new Set(existingEvents.map((e) => e.sourceUrl));
   const newlyDetected: TrackedEvent[] = [];
+  // 統計：有新文章要審查的藝人數、其中 Gemini 完全呼叫不到的數量、整體出錯的藝人數
+  let geminiAttempts = 0;
+  let geminiUnavailable = 0;
+  let lastGeminiError = '';
+  let artistFailures = 0;
 
   for (const artist of activeArtists) {
     try {
@@ -55,7 +60,17 @@ const main = async () => {
 
       if (freshCandidates.length === 0) continue;
 
-      const extracted = await filterAndExtractNorthernEvents(artist, freshCandidates, geminiApiKey);
+      geminiAttempts++;
+      let extracted;
+      try {
+        extracted = await filterAndExtractNorthernEvents(artist, freshCandidates, geminiApiKey);
+      } catch (err) {
+        if (err instanceof GeminiUnavailableError) {
+          geminiUnavailable++;
+          lastGeminiError = err.message;
+        }
+        throw err;
+      }
 
       // 標記已審查過，避免下次排程重複送給 Gemini
       for (const c of freshCandidates) {
@@ -104,6 +119,7 @@ const main = async () => {
       // 稍微間隔避免 Gemini RPM 限流
       await new Promise((r) => setTimeout(r, 800));
     } catch (err) {
+      artistFailures++;
       console.error(`[run-events] 處理藝人 ${artist.name} 失敗：`, err);
     }
   }
@@ -143,6 +159,14 @@ const main = async () => {
   }
 
   console.log(`[run-events] 完成！本次新增並通知 ${newlyDetected.length} 筆台灣北部活動。`);
+
+  // 以前每位藝人的錯誤都被吞掉，Actions 永遠顯示成功；現在整體失敗時讓排程失敗並發 LINE 警示
+  if (geminiAttempts > 0 && geminiUnavailable === geminiAttempts) {
+    throw new Error(`Gemini 全部呼叫失敗（${geminiUnavailable} 位藝人都沒審查到）：${lastGeminiError}`);
+  }
+  if (artistFailures === activeArtists.length) {
+    throw new Error(`所有藝人（${artistFailures} 位）都處理失敗，請看 Actions 紀錄`);
+  }
 };
 
 void runWithFailureAlert('run-events', main);
