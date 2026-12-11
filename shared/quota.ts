@@ -47,3 +47,22 @@ export const canSendPush = (
   if (priority === 'normal' && status.highPriorityOnly) return false;
   return true;
 };
+
+/**
+ * 以 LINE 官方用量校正本地計數：取兩者較大值，避免同時執行的排程或測試推播造成低估。
+ * 官方用量讀取失敗（null）時維持本地計數。
+ */
+export const reconcileQuotaUsage = (
+  config: Pick<NotifyConfig, 'monthlyLineCount' | 'monthlyLineMonth'>,
+  officialUsed: number | null,
+  now = new Date()
+): { monthlyLineMonth: string; monthlyLineCount: number } => {
+  const month = getCurrentMonthKey(now);
+  const local = config.monthlyLineMonth === month ? Math.max(0, config.monthlyLineCount || 0) : 0;
+  const official = officialUsed === null ? 0 : Math.max(0, officialUsed);
+  return { monthlyLineMonth: month, monthlyLineCount: Math.max(local, official) };
+};
+
+/** 失敗警示節流：同一支排程在 hours 小時內只警示一次 */
+export const shouldSendFailureAlert = (lastAlertAt: number | undefined, nowMs: number, hours = 12): boolean =>
+  !lastAlertAt || nowMs - lastAlertAt >= hours * 60 * 60 * 1000;

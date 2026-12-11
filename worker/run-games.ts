@@ -23,6 +23,7 @@ import {
   upsertWishlistGamesBatch,
 } from './lib/firestore.js';
 import { sendLineWithQuota } from './lib/line-push.js';
+import { runWithFailureAlert } from './lib/run-guard.js';
 import { fetchTwdFxRates } from './sources/fx.js';
 import {
   fetchPsnOwnedAndPlayed,
@@ -182,7 +183,6 @@ const main = async () => {
         });
         if (alertRes.sent) {
           psnConfigPatch.lastPsnAlertAt = now;
-          config.monthlyLineCount = (config.monthlyLineCount || 0) + 1;
         }
       }
 
@@ -268,7 +268,6 @@ const main = async () => {
         });
         if (alertRes.sent) {
           psnConfigPatch.lastPsnAlertAt = now;
-          config.monthlyLineCount = (config.monthlyLineCount || 0) + 1;
         }
       }
     }
@@ -645,7 +644,4 @@ const main = async () => {
   );
 };
 
-main().catch((err) => {
-  console.error('[run-games] 執行失敗：', err);
-  process.exit(1);
-});
+void runWithFailureAlert('run-games', main);

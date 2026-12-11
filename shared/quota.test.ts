@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canSendPush, evaluateQuota, getCurrentMonthKey } from './quota.js';
+import { canSendPush, evaluateQuota, getCurrentMonthKey, reconcileQuotaUsage, shouldSendFailureAlert } from './quota.js';
 
 describe('quota helpers', () => {
   it('computes Taiwan timezone month key', () => {
@@ -26,5 +26,39 @@ describe('quota helpers', () => {
     expect(status.highPriorityOnly).toBe(true);
     expect(canSendPush(status, 'normal', 1)).toBe(false);
     expect(canSendPush(status, 'high', 1)).toBe(true);
+  });
+});
+
+describe('reconcileQuotaUsage', () => {
+  const now = new Date('2026-12-11T03:00:00Z');
+
+  it('raises the local count to the official LINE usage', () => {
+    expect(reconcileQuotaUsage({ monthlyLineCount: 10, monthlyLineMonth: '2026-12' }, 15, now)).toEqual({
+      monthlyLineMonth: '2026-12',
+      monthlyLineCount: 15,
+    });
+  });
+
+  it('never lowers the local count', () => {
+    expect(reconcileQuotaUsage({ monthlyLineCount: 20, monthlyLineMonth: '2026-12' }, 15, now).monthlyLineCount).toBe(20);
+  });
+
+  it('starts from zero in a new month and keeps the local count when LINE is unreadable', () => {
+    expect(reconcileQuotaUsage({ monthlyLineCount: 190, monthlyLineMonth: '2026-11' }, 3, now)).toEqual({
+      monthlyLineMonth: '2026-12',
+      monthlyLineCount: 3,
+    });
+    expect(reconcileQuotaUsage({ monthlyLineCount: 7, monthlyLineMonth: '2026-12' }, null, now).monthlyLineCount).toBe(7);
+  });
+});
+
+describe('shouldSendFailureAlert', () => {
+  const now = Date.UTC(2026, 11, 11, 12);
+  it('alerts the first time and again after 12 hours', () => {
+    expect(shouldSendFailureAlert(undefined, now)).toBe(true);
+    expect(shouldSendFailureAlert(now - 13 * 3600_000, now)).toBe(true);
+  });
+  it('stays quiet within 12 hours of the last alert', () => {
+    expect(shouldSendFailureAlert(now - 2 * 3600_000, now)).toBe(false);
   });
 });

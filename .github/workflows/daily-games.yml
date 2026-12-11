@@ -10,6 +10,11 @@ on:
         default: 'false'
         type: boolean
 
+# 同一支排程同時只跑一份：cron-job.org 重送或手動重跑時排隊等前一份跑完，避免重複推播
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
 jobs:
   sync-and-notify:
     runs-on: ubuntu-latest
