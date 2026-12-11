@@ -205,15 +205,22 @@ const main = async () => {
     console.log('[run-events] 本次未偵測到新的台灣北部活動。');
   }
 
+  // 一筆寫入失敗不影響其他筆，也不影響下面儲存已審查文章（否則下一輪會重複通知同一批活動）
+  const saveFailures: string[] = [];
   if (!dryRun) {
     const originals = new Map(existingEvents.map((e) => [e.id, e]));
     for (const ev of toSave.values()) {
       const original = originals.get(ev.id);
-      if (original) {
-        // 既有活動只寫變動的欄位
-        await patchTrackedEvent(uid, ev.id, diffEventFields(original, ev));
-      } else {
-        await upsertTrackedEvent(uid, ev);
+      try {
+        if (original) {
+          // 既有活動只寫變動的欄位
+          await patchTrackedEvent(uid, ev.id, diffEventFields(original, ev));
+        } else {
+          await upsertTrackedEvent(uid, ev);
+        }
+      } catch (err) {
+        saveFailures.push(`${ev.artistName}「${ev.title}」`);
+        console.error(`[run-events] 儲存活動失敗：${ev.artistName}「${ev.title}」`, err);
       }
     }
   }
@@ -231,6 +238,9 @@ const main = async () => {
   console.log(`[run-events] 完成！本次新增 ${newlyDetected.length} 筆、補送 ${pendingResend.length} 筆候選、更新 ${updatedExisting.size} 筆台灣北部活動。`);
 
   // 以前每位藝人的錯誤都被吞掉，Actions 永遠顯示成功；現在整體失敗時讓排程失敗並發 LINE 警示
+  if (saveFailures.length > 0) {
+    throw new Error(`有 ${saveFailures.length} 筆活動存不進資料庫：${saveFailures.slice(0, 3).join('、')}`);
+  }
   if (geminiAttempts > 0 && geminiUnavailable === geminiAttempts) {
     throw new Error(`Gemini 全部呼叫失敗（${geminiUnavailable} 位藝人都沒審查到）：${lastGeminiError}`);
   }
