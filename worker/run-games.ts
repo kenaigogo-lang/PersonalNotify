@@ -451,6 +451,9 @@ const main = async () => {
 
   // 3C. Switch 願望清單多區比價（TW / JP / HK / US / MX）
   const switchWishItems = allWishlistList.filter((w) => w.platform === 'SWITCH' && !w.muted);
+  if (switchWishItems.length === 0) {
+    console.log('[Switch] 願望清單沒有 Switch 遊戲，略過比價。');
+  }
   if (switchWishItems.length > 0) {
     const fxRates = await fetchTwdFxRates();
 
@@ -471,6 +474,19 @@ const main = async () => {
       config.switchRegions,
       fxRates
     );
+    {
+      const regionCounts = new Map<string, number>();
+      for (const r of switchResults.values()) {
+        for (const q of r.allRegions) regionCounts.set(q.region, (regionCounts.get(q.region) || 0) + 1);
+      }
+      const withNsuid = switchWishItems.filter((w) => w.externalIds?.switchNsuid).length;
+      console.log(
+        `[Switch] 願望清單 ${switchWishItems.length} 款（有 NSUID ${withNsuid} 款），各區查到價格：` +
+          (config.switchRegions.length > 0 ? config.switchRegions : ['TW', 'JP'])
+            .map((r) => `${r}=${regionCounts.get(r) || 0}`)
+            .join('、')
+      );
+    }
 
     for (const item of switchWishItems) {
       const nsuid = item.externalIds?.switchNsuid;
