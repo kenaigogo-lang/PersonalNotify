@@ -1,5 +1,8 @@
 import type { EventType, TrackedArtist } from '../../shared/types.js';
 import type { CandidateArticle } from '../sources/concerts.js';
+import { callGeminiJson } from './gemini-models.js';
+
+export { GeminiUnavailableError } from './gemini-models.js';
 
 export interface ExtractedNorthernEvent {
   candidateIndex: number;
@@ -12,59 +15,6 @@ export interface ExtractedNorthernEvent {
   ticketPlatform?: string;
   summary: string;
 }
-
-const FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.5-flash-lite'];
-
-const getModelList = (): string[] => {
-  const preferred = (process.env.GEMINI_MODEL || '').trim();
-  if (!preferred) return FALLBACK_MODELS;
-  return [preferred, ...FALLBACK_MODELS.filter((m) => m !== preferred)];
-};
-
-const callGeminiJson = async (apiKey: string, prompt: string): Promise<string> => {
-  const models = getModelList();
-  let lastError = '未知錯誤';
-
-  for (const model of models) {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-    try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        // 金鑰放在標頭而非網址，避免出現在代理或錯誤紀錄中
-        headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig: {
-            temperature: 0.1,
-            responseMimeType: 'application/json',
-          },
-        }),
-        signal: AbortSignal.timeout(25_000),
-      });
-
-      if (!res.ok) {
-        const errText = await res.text().catch(() => '');
-        lastError = `model=${model} HTTP ${res.status}: ${errText.slice(0, 180)}`;
-        if (res.status === 429 || res.status === 503 || res.status === 404) {
-          console.warn(`[Gemini] ${lastError}，嘗試下一個備援模型...`);
-          continue;
-        }
-        throw new Error(lastError);
-      }
-
-      const data = (await res.json()) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      };
-      const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (text) return text;
-      lastError = `model=${model} 回傳空內容`;
-    } catch (err) {
-      lastError = (err as Error).message;
-    }
-  }
-
-  throw new Error(`Gemini 呼叫失敗：${lastError}`);
-};
 
 const normalizeEventType = (raw: unknown): EventType => {
   const s = String(raw || '').toLowerCase();
