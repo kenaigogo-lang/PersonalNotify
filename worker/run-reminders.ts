@@ -1,5 +1,6 @@
 import { evaluateSaleReminder } from '../shared/events.js';
-import { buildEventReminderFlex } from '../shared/line-flex.js';
+import { buildEventRemindersFlex } from '../shared/line-flex.js';
+import type { TrackedEvent } from '../shared/types.js';
 import { loadNotifyConfig, loadTrackedEvents, upsertTrackedEvent } from './lib/firestore.js';
 import { sendLineWithQuota } from './lib/line-push.js';
 import { runWithFailureAlert } from './lib/run-guard.js';
@@ -14,15 +15,21 @@ const main = async () => {
 
   const [config, events] = await Promise.all([loadNotifyConfig(uid), loadTrackedEvents(uid)]);
 
+  const due = events
+    .map((ev) => ({ event: ev, kind: evaluateSaleReminder(ev, nowMs) }))
+    .filter((r): r is { event: TrackedEvent; kind: 'before_1h' | 'before_1d' } => r.kind !== null);
+
   let sentCount = 0;
-
-  for (const ev of events) {
-    const reminderKind = evaluateSaleReminder(ev, nowMs);
-    if (!reminderKind) continue;
-
-    const flex = buildEventReminderFlex(ev, reminderKind, appBaseUrl);
-    const label = reminderKind === 'before_1h' ? '開賣前 1 小時警報' : '開賣前 1 天提醒';
-    const summary = `${label}：【${ev.artistName}】${ev.title}`;
+  // 同一輪的提醒合成一則推播（每則最多 10 張卡），省 LINE 額度
+  for (let i = 0; i < due.length; i += 10) {
+    const batch = due.slice(i, i + 10);
+    const flex = buildEventRemindersFlex(batch, appBaseUrl);
+    const label = (kind: 'before_1h' | 'before_1d') => (kind === 'before_1h' ? '開賣前 1 小時警報' : '開賣前 1 天提醒');
+    const summary =
+      batch.length === 1
+        ? `${label(batch[0].kind)}：【${batch[0].event.artistName}】${batch[0].event.title}`
+        : `搶票提醒 ${batch.length} 筆：` +
+          batch.map((r) => `【${r.event.artistName}】${r.event.title}（${label(r.kind)}）`).join('、');
 
     const res = await sendLineWithQuota({
       uid,
@@ -35,18 +42,18 @@ const main = async () => {
     });
 
     if (res.sent) {
-      sentCount += 1;
-
-      const updated = {
-        ...ev,
-        notifiedBefore1d: reminderKind === 'before_1d' ? true : ev.notifiedBefore1d,
-        notifiedBefore1h: reminderKind === 'before_1h' ? true : ev.notifiedBefore1h,
-      };
-      await upsertTrackedEvent(uid, updated);
+      sentCount += batch.length;
+      for (const { event: ev, kind } of batch) {
+        await upsertTrackedEvent(uid, {
+          ...ev,
+          notifiedBefore1d: kind === 'before_1d' ? true : ev.notifiedBefore1d,
+          notifiedBefore1h: kind === 'before_1h' ? true : ev.notifiedBefore1h,
+        });
+      }
     }
   }
 
-  console.log(`[run-reminders] 檢查 ${events.length} 筆活動完成，本次送出 ${sentCount} 則搶票提醒。`);
+  console.log(`[run-reminders] 檢查 ${events.length} 筆活動完成，本次送出 ${sentCount} 筆搶票提醒。`);
 };
 
 void runWithFailureAlert('run-reminders', main);

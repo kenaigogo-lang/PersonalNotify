@@ -124,6 +124,63 @@ export const fetchSteamStoreAppDetails = async (
   };
 };
 
+export interface SteamStorePrice {
+  currentPriceTwd: number;
+  regularPriceTwd: number;
+  discountPercent: number;
+}
+
+/**
+ * 解析 Steam Store 批次 appdetails（filters=price_overview）回應。
+ * 免費、尚未發售或沒有台灣售價的遊戲會回傳空的 data，這些不列入結果。
+ */
+export const parseSteamPriceOverviewBatch = (json: unknown): Map<number, SteamStorePrice> => {
+  const out = new Map<number, SteamStorePrice>();
+  if (!json || typeof json !== 'object') return out;
+  for (const [key, entry] of Object.entries(json as Record<string, unknown>)) {
+    const appid = Number(key);
+    if (!Number.isFinite(appid) || !entry || typeof entry !== 'object') continue;
+    const e = entry as { success?: boolean; data?: unknown };
+    if (!e.success || !e.data || Array.isArray(e.data)) continue;
+    const po = (e.data as { price_overview?: { initial?: number; final?: number; discount_percent?: number } })
+      .price_overview;
+    if (!po || typeof po.final !== 'number') continue;
+    const currentPriceTwd = Math.round(po.final / 100);
+    out.set(appid, {
+      currentPriceTwd,
+      regularPriceTwd: typeof po.initial === 'number' ? Math.round(po.initial / 100) : currentPriceTwd,
+      discountPercent: po.discount_percent ?? 0,
+    });
+  }
+  return out;
+};
+
+/** 一次查多款 Steam 台灣售價（每批 50 款，比逐款查少很多次請求） */
+export const fetchSteamStorePricesBatch = async (
+  appids: number[]
+): Promise<{ prices: Map<number, SteamStorePrice>; failedIds: number[] }> => {
+  const out = new Map<number, SteamStorePrice>();
+  const failedIds: number[] = [];
+  for (let i = 0; i < appids.length; i += 50) {
+    const chunk = appids.slice(i, i + 50);
+    const url = `https://store.steampowered.com/api/appdetails?appids=${chunk.join(',')}&cc=tw&filters=price_overview`;
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+      if (!res.ok) {
+        console.warn(`[Steam] 批次查價失敗（HTTP ${res.status}），這批 ${chunk.length} 款改成逐款查`);
+        failedIds.push(...chunk);
+        continue;
+      }
+      for (const [appid, price] of parseSteamPriceOverviewBatch(await res.json())) out.set(appid, price);
+    } catch (err) {
+      console.warn(`[Steam] 批次查價失敗（${(err as Error).message}），這批 ${chunk.length} 款改成逐款查`);
+      failedIds.push(...chunk);
+    }
+    if (i + 50 < appids.length) await new Promise((r) => setTimeout(r, 300));
+  }
+  return { prices: out, failedIds };
+};
+
 /** 批次將 Steam AppIDs 轉成 IsThereAnyDeal UUID（Shop ID 61 = Steam） */
 const lookupItadIdsBySteamAppIds = async (
   appids: number[],
@@ -143,7 +200,10 @@ const lookupItadIdsBySteamAppIds = async (
         signal: AbortSignal.timeout(15_000),
       }
     );
-    if (!res.ok) continue;
+    if (!res.ok) {
+      console.warn(`[Steam/ITAD] 查 ITAD 編號失敗（HTTP ${res.status}），這批 ${chunk.length} 款改用 Steam 商店價格`);
+      continue;
+    }
     const data = (await res.json()) as Record<string, string | null>;
     for (const [shopKey, uuid] of Object.entries(data)) {
       if (!uuid) continue;
@@ -199,6 +259,13 @@ export const fetchSteamPricesAndLows = async (
             }
           ),
         ]);
+
+        if (!pricesRes.ok) {
+          console.warn(`[Steam/ITAD] 查價失敗（HTTP ${pricesRes.status}），這批 ${chunk.length} 款改用 Steam 商店價格`);
+        }
+        if (!lowsRes.ok) {
+          console.warn(`[Steam/ITAD] 查史低失敗（HTTP ${lowsRes.status}），這批 ${chunk.length} 款這次沒有史低資料`);
+        }
 
         const lowMap = new Map<string, number>();
         if (lowsRes.ok) {
@@ -266,23 +333,42 @@ export const fetchSteamPricesAndLows = async (
     }
   }
 
-  // 針對尚未取得價格的項目，使用 Steam Store API 補齊（加小延遲避免限流）
+  // 針對尚未取得價格的項目，先用 Steam 商店批次查價；批次請求本身失敗的才逐款補查
   const missing = uniqueIds.filter((id) => !quotes.has(id));
-  for (const appid of missing) {
+  if (itadApiKey && missing.length > 0) {
+    console.log(`[Steam/ITAD] ${uniqueIds.length} 款中有 ${missing.length} 款 ITAD 沒有價格，改查 Steam 商店`);
+  }
+  const fallbackQuote = (appid: number, price: SteamStorePrice, title?: string): SteamPriceQuote => ({
+    appid,
+    ...(title ? { title } : {}),
+    currentPriceTwd: price.currentPriceTwd,
+    regularPriceTwd: price.regularPriceTwd,
+    discountPercent: price.discountPercent,
+    isHistoricalLow: false,
+    historicalLowPriceTwd: null,
+    storeUrl: STEAM_STORE_URL(appid),
+    priceTrackerUrl: `https://steamdb.info/app/${appid}/`,
+    imageUrl: STEAM_HEADER_IMG(appid),
+  });
+
+  const batch = await fetchSteamStorePricesBatch(missing);
+  for (const [appid, price] of batch.prices) quotes.set(appid, fallbackQuote(appid, price));
+
+  for (const appid of batch.failedIds) {
     const detail = await fetchSteamStoreAppDetails(appid).catch(() => null);
     if (detail && typeof detail.currentPriceTwd === 'number') {
-      quotes.set(appid, {
+      quotes.set(
         appid,
-        title: detail.title,
-        currentPriceTwd: detail.currentPriceTwd,
-        regularPriceTwd: detail.regularPriceTwd ?? detail.currentPriceTwd,
-        discountPercent: detail.discountPercent ?? 0,
-        isHistoricalLow: false,
-        historicalLowPriceTwd: null,
-        storeUrl: STEAM_STORE_URL(appid),
-        priceTrackerUrl: `https://steamdb.info/app/${appid}/`,
-        imageUrl: STEAM_HEADER_IMG(appid),
-      });
+        fallbackQuote(
+          appid,
+          {
+            currentPriceTwd: detail.currentPriceTwd,
+            regularPriceTwd: detail.regularPriceTwd ?? detail.currentPriceTwd,
+            discountPercent: detail.discountPercent ?? 0,
+          },
+          detail.title
+        )
+      );
     }
     await new Promise((r) => setTimeout(r, 250));
   }

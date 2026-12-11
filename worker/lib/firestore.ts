@@ -1,4 +1,5 @@
 import { cert, getApps, initializeApp } from 'firebase-admin/app';
+import { pruneSeenArticles, readSeenArticles } from './seen-articles.js';
 import { getFirestore, type Firestore } from 'firebase-admin/firestore';
 import {
   type GamePlatform,
@@ -174,23 +175,28 @@ export const patchTrackedEvent = async (uid: string, id: string, patch: Partial<
 };
 
 /** 儲存已送給 Gemini 審核過的文章雜湊（保留最近 600 筆），避免重複消耗 Gemini 免費額度 */
-export const loadSeenArticleHashes = async (uid: string): Promise<Set<string>> => {
+/** 讀取已審查文章（雜湊 → 最後一次看到的時間） */
+export const loadSeenArticles = async (uid: string, nowMs = Date.now()): Promise<Map<string, number>> => {
   const db = getAdminDb();
   const snap = await db.collection('users').doc(uid).collection('notify_config').doc('seen_articles').get();
-  if (!snap.exists) return new Set();
-  const list = snap.data()?.hashes;
-  return new Set(Array.isArray(list) ? list.map(String) : []);
+  return readSeenArticles(snap.exists ? snap.data() : null, nowMs);
 };
 
-export const saveSeenArticleHashes = async (uid: string, hashes: Set<string>): Promise<void> => {
+/** 寫回已審查文章：只留 30 天內還看得到的，並移除舊格式的 hashes 陣列 */
+export const saveSeenArticles = async (
+  uid: string,
+  seen: Map<string, number>,
+  nowMs = Date.now()
+): Promise<number> => {
   const db = getAdminDb();
-  const trimmed = Array.from(hashes).slice(-600);
+  const entries = pruneSeenArticles(seen, nowMs);
   await db
     .collection('users')
     .doc(uid)
     .collection('notify_config')
     .doc('seen_articles')
-    .set({ hashes: trimmed, updatedAt: Date.now() }, { merge: true });
+    .set({ entries, updatedAt: nowMs });
+  return Object.keys(entries).length;
 };
 
 export const loadPsnSecret = async (

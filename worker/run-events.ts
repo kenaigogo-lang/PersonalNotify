@@ -4,12 +4,12 @@ import { buildEventsNewFlex } from '../shared/line-flex.js';
 import type { TrackedEvent } from '../shared/types.js';
 import {
   loadNotifyConfig,
-  loadSeenArticleHashes,
+  loadSeenArticles,
   loadTrackedArtists,
   loadTrackedEvents,
   saveNotifyConfigPatch,
   patchTrackedEvent,
-  saveSeenArticleHashes,
+  saveSeenArticles,
   upsertTrackedEvent,
 } from './lib/firestore.js';
 import { filterAndExtractNorthernEvents, GeminiUnavailableError } from './lib/gemini.js';
@@ -29,12 +29,13 @@ const main = async () => {
 
   console.log(`[run-events] 開始掃描台灣北部藝人活動 (dryRun=${dryRun})`);
 
-  const [config, artists, existingEvents, seenHashes] = await Promise.all([
+  const [config, artists, existingEvents, seenArticles] = await Promise.all([
     loadNotifyConfig(uid),
     loadTrackedArtists(uid),
     loadTrackedEvents(uid),
-    loadSeenArticleHashes(uid),
+    loadSeenArticles(uid),
   ]);
+  let skippedSeen = 0;
 
   const activeArtists = artists.filter((a) => a.enabled);
   if (activeArtists.length === 0) {
@@ -62,7 +63,14 @@ const main = async () => {
   for (const artist of activeArtists) {
     try {
       const candidates = await collectArtistCandidates(artist);
-      const freshCandidates = candidates.filter((c) => !seenHashes.has(c.hash));
+      const freshCandidates = candidates.filter((c) => !seenArticles.has(c.hash));
+      // 還留在來源上的舊文章刷新時間，30 天內不會再送 Gemini
+      for (const c of candidates) {
+        if (seenArticles.has(c.hash)) {
+          seenArticles.set(c.hash, nowMs);
+          skippedSeen++;
+        }
+      }
 
       console.log(
         `[run-events] ${artist.name}: 蒐集 ${candidates.length} 筆，未審查新文章 ${freshCandidates.length} 筆`
@@ -84,7 +92,7 @@ const main = async () => {
 
       // 標記已審查過，避免下次排程重複送給 Gemini
       for (const c of freshCandidates) {
-        seenHashes.add(c.hash);
+        seenArticles.set(c.hash, nowMs);
       }
 
       for (const item of extracted) {
@@ -213,8 +221,10 @@ const main = async () => {
     console.log(`[run-events] 本輪更新 ${updatedExisting.size} 筆既有活動的資訊`);
   }
 
+  console.log(`[run-events] 本輪略過已審查過的文章 ${skippedSeen} 篇（不送 Gemini）`);
   if (!dryRun) {
-    await saveSeenArticleHashes(uid, seenHashes);
+    const keptCount = await saveSeenArticles(uid, seenArticles, nowMs);
+    console.log(`[run-events] 已審查文章紀錄保留 ${keptCount} 筆（30 天內看過的）`);
     await saveNotifyConfigPatch(uid, { lastEventSyncAt: Date.now() });
   }
 
