@@ -29,9 +29,6 @@ const EDITION_SUFFIXES = [
   'anniversary edition',
   'directors cut',
   "director's cut",
-  'remastered',
-  'remake',
-  'hd remaster',
   'ps5 version',
   'ps4 version',
   'ps5 & ps4',
@@ -47,7 +44,6 @@ const EDITION_SUFFIXES = [
   '豪華版',
   '數位豪華版',
   '終極版',
-  '重製版',
   '年度版',
   '典藏版',
   '中文版',
@@ -58,7 +54,8 @@ const EDITION_SUFFIXES = [
 
 /**
  * 將遊戲名稱正規化，解決跨平台常見的標點、版本副標、羅馬數字差異。
- * 例如 "FINAL FANTASY VII REMAKE (PS5)" 與 "Final Fantasy 7" 會正規化為相同鍵值。
+ * 例如 "FINAL FANTASY VII (PS5)" 與 "Final Fantasy 7" 會正規化為相同鍵值。
+ * 重製版（Remake／Remastered／重製版）視為不同遊戲，保留在鍵值中，避免玩過原版就擋掉重製版。
  */
 export const normalizeGameTitle = (rawTitle: string): string => {
   if (!rawTitle) return '';
@@ -66,7 +63,7 @@ export const normalizeGameTitle = (rawTitle: string): string => {
     .normalize('NFKC')
     .toLowerCase()
     .replace(/[™®©]/g, ' ')
-    .replace(/[（(][^）)]*(ps5|ps4|switch|pc|steam|中文版|日文版|豪華版|決定版|重製版|edition|remake|remastered)[^）)]*[）)]/gi, ' ')
+    .replace(/[（(][^）)]*(ps5|ps4|switch|pc|steam|中文版|日文版|豪華版|決定版|edition)[^）)]*[）)]/gi, ' ')
     .replace(/[：:·・\-–—_\/\\|!?'"`,.~+[\](){}]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -154,7 +151,8 @@ export const isGameOwned = (
   if (!targetNorm) return { owned: false };
 
   for (const owned of ownedGames) {
-    const ownedNorm = owned.normalizedTitle || normalizeGameTitle(owned.title);
+    // 一律重新正規化，避免舊版規則存下的 normalizedTitle 造成誤判
+    const ownedNorm = normalizeGameTitle(owned.title) || owned.normalizedTitle;
     if (ownedNorm && ownedNorm === targetNorm) {
       return { owned: true, reason: 'owned_title', matchedTitle: owned.title, matchedSource: owned.source };
     }
@@ -170,60 +168,58 @@ export const isGameOwned = (
   return { owned: false };
 };
 
-/** 判斷特價是否值得推播（達標且價格低於上次已推播價格） */
+/** 判斷特價是否值得推播（達標，且這一波特價還沒通知過） */
 export const shouldNotifyDeal = (params: {
   currentPriceTwd: number;
   discountPercent: number;
-  isHistoricalLow: boolean;
   targetPriceTwd?: number | null;
   minDiscountPercent?: number | null;
   defaultMinDiscount: number;
-  notifyOnHistoricalLow: boolean;
   lastNotifiedPriceTwd?: number | null;
   muted?: boolean;
 }): boolean => {
   if (params.muted) return false;
   if (params.currentPriceTwd <= 0 && params.discountPercent < 100) return false;
 
-  // 若上次推播過相同或更低價格，避免每天重複洗版
-  if (
-    typeof params.lastNotifiedPriceTwd === 'number' &&
-    params.currentPriceTwd >= params.lastNotifiedPriceTwd
-  ) {
-    return false;
-  }
+  // 同一波特價只通知一次：通知後紀錄會保留到特價結束（見 resolveLastNotifiedPriceAfterCheck）
+  if (typeof params.lastNotifiedPriceTwd === 'number') return false;
 
   const hitTargetPrice =
     typeof params.targetPriceTwd === 'number' &&
     params.targetPriceTwd > 0 &&
     params.currentPriceTwd <= params.targetPriceTwd;
 
-  const minDiscount =
-    typeof params.minDiscountPercent === 'number' && params.minDiscountPercent > 0
-      ? params.minDiscountPercent
-      : params.defaultMinDiscount;
-
-  const hitDiscount = params.discountPercent >= minDiscount;
-  const hitHistoricalLow = params.notifyOnHistoricalLow && params.isHistoricalLow && params.discountPercent > 0;
-
-  return hitTargetPrice || hitDiscount || hitHistoricalLow;
+  // 史低不再單獨觸發，必須同樣達到折扣門檻（史低只影響排序與 🔥 標示）
+  return hitTargetPrice || params.discountPercent >= resolveMinDiscount(params);
 };
 
+/** 單款設定的折扣門檻優先，否則用全域預設 */
+export const resolveMinDiscount = (params: {
+  minDiscountPercent?: number | null;
+  defaultMinDiscount: number;
+}): number =>
+  typeof params.minDiscountPercent === 'number' && params.minDiscountPercent > 0
+    ? params.minDiscountPercent
+    : params.defaultMinDiscount;
+
 /**
- * 計算查價後的 lastNotifiedPriceTwd 狀態：
- * - 若遊戲已漲回原價（無折扣且現價高於上次通知價），清空紀錄讓下一波新特賣可以再提醒一次；
- * - 否則保留原紀錄（同一波特賣期間不重複推播，除非更低價；原價永降觸發目標價也不會重複洗版）。
+ * 計算查價後的 lastNotifiedPriceTwd 狀態（判斷「這一波特價」是否結束）：
+ * - 現在沒有折扣，且上次是在折扣中通知的 → 特價已結束，清空，下一波特價可以再通知一次；
+ * - 現在沒有折扣，且價格和上次通知時不同（例如原價永久調整）→ 清空；
+ * - 其他情況保留，同一波特價期間不再重複通知，即使價格再往下降。
+ * 舊資料沒有 lastNotifiedDiscountPercent 時，只看價格是否不同。
  */
 export const resolveLastNotifiedPriceAfterCheck = (params: {
   lastNotifiedPriceTwd?: number | null;
+  lastNotifiedDiscountPercent?: number | null;
   currentPriceTwd: number;
   discountPercent: number;
 }): number | null => {
   const prev = typeof params.lastNotifiedPriceTwd === 'number' ? params.lastNotifiedPriceTwd : null;
   if (prev === null) return null;
-  if (params.discountPercent <= 0 && params.currentPriceTwd > prev) {
-    return null;
-  }
+  if (params.discountPercent > 0) return prev;
+  const notifiedDuringSale =
+    typeof params.lastNotifiedDiscountPercent === 'number' && params.lastNotifiedDiscountPercent > 0;
+  if (notifiedDuringSale || params.currentPriceTwd !== prev) return null;
   return prev;
 };
-
