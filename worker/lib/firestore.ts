@@ -164,6 +164,15 @@ export const upsertTrackedEvent = async (uid: string, event: TrackedEvent): Prom
     .set(rest, { merge: true });
 };
 
+/** 只寫入有變動的欄位，避免蓋掉同時在跑的搶票提醒排程剛寫入的提醒旗標 */
+export const patchTrackedEvent = async (uid: string, id: string, patch: Partial<TrackedEvent>): Promise<void> => {
+  const { id: _ignored, ...rest } = patch;
+  void _ignored;
+  if (Object.keys(rest).length === 0) return;
+  const db = getAdminDb();
+  await db.collection('users').doc(uid).collection('notify_events').doc(id).set(rest, { merge: true });
+};
+
 /** 儲存已送給 Gemini 審核過的文章雜湊（保留最近 600 筆），避免重複消耗 Gemini 免費額度 */
 export const loadSeenArticleHashes = async (uid: string): Promise<Set<string>> => {
   const db = getAdminDb();
