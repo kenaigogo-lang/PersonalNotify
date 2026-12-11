@@ -1,11 +1,12 @@
 import type { TrackedArtist } from '../../shared/types.js';
 import { isExcludedByArtistKeywords, simpleStableHash } from '../../shared/events.js';
+import { EXPO_LINEUP_QUERY, findArtistMentions, isRecentArticle } from '../../shared/expo-lineup.js';
 
 export interface CandidateArticle {
   hash: string;
   artistId: string;
   artistName: string;
-  source: 'google_news' | 'kktix' | 'official_site';
+  source: 'google_news' | 'kktix' | 'official_site' | 'expo_lineup';
   title: string;
   url: string;
   publishedAt?: string;
@@ -52,15 +53,23 @@ export const parseGoogleNewsRss = (
 const ENTERTAINER_EVENT_TERMS = '(演唱會 OR 見面會 OR 專場 OR 簽唱會 OR 音樂祭 OR 售票 OR 來台 OR 台北 OR 新北 OR 桃園)';
 const ATHLETE_EVENT_TERMS =
   '(比賽 OR 出賽 OR 公開賽 OR 錦標賽 OR 全運 OR 全大運 OR 代言 OR 出席 OR 見面會 OR 簽名會 OR 台北 OR 新北 OR 桃園)';
+const IDOL_EVENT_TERMS =
+  '(見面會 OR 簽名會 OR 握手會 OR 攝影會 OR 拍攝會 OR 紅人展 OR 成人展 OR TRE OR 代言 OR 一日店長 OR 快閃店 OR 聯名 OR 開幕 OR 出席 OR 記者會 OR 來台 OR 台北 OR 新北 OR 桃園)';
 
-/** Google News 搜尋字串：運動員用比賽／出席類關鍵字，其他類別用演唱會類關鍵字 */
+const eventTermsFor = (category: TrackedArtist['category']): string => {
+  if (category === 'athlete') return ATHLETE_EVENT_TERMS;
+  if (category === 'idol') return IDOL_EVENT_TERMS;
+  return ENTERTAINER_EVENT_TERMS;
+};
+
+/** Google News 搜尋字串：運動員用比賽／出席類、偶像用簽名會／展覽／代言類，其他類別用演唱會類關鍵字 */
 export const buildGoogleNewsQuery = (artist: Pick<TrackedArtist, 'name' | 'aliases' | 'category'>): string => {
   const names = [artist.name, ...artist.aliases.slice(0, 2)]
     .map((n) => n.trim())
     .filter(Boolean)
     .map((n) => `"${n}"`);
   const nameQuery = names.length > 1 ? `(${names.join(' OR ')})` : names[0];
-  const eventTerms = artist.category === 'athlete' ? ATHLETE_EVENT_TERMS : ENTERTAINER_EVENT_TERMS;
+  const eventTerms = eventTermsFor(artist.category);
   return `${nameQuery} ${eventTerms} when:14d`;
 };
 
@@ -219,4 +228,66 @@ export const collectArtistCandidates = async (artist: TrackedArtist): Promise<Ca
     if (!dedup.has(item.hash)) dedup.set(item.hash, item);
   }
   return Array.from(dedup.values());
+};
+
+export interface ExpoLineupStats {
+  newsItems: number;
+  recentItems: number;
+  mentions: number;
+}
+
+/**
+ * 來源 4（只給偶像類別）：每輪搜尋一次紅人展／成人展名單新聞，
+ * 比對標題與摘要裡提到哪幾位追蹤中的偶像（例如「參展女優包括波多野結衣、河北彩花等」），
+ * 這類新聞用她自己的名字搜不一定排得到前面。失敗一律略過，不影響其他來源。
+ */
+export const fetchExpoLineupCandidates = async (
+  idols: TrackedArtist[],
+  options: { nowMs?: number } = {}
+): Promise<{ byArtist: Map<string, CandidateArticle[]>; stats: ExpoLineupStats }> => {
+  const byArtist = new Map<string, CandidateArticle[]>();
+  const stats: ExpoLineupStats = { newsItems: 0, recentItems: 0, mentions: 0 };
+  if (idols.length === 0) return { byArtist, stats };
+
+  const nowMs = options.nowMs ?? Date.now();
+  const q = encodeURIComponent(`${EXPO_LINEUP_QUERY} when:30d`);
+  const res = await fetch(`https://news.google.com/rss/search?q=${q}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant`, {
+    headers: { 'user-agent': 'PersonalNotifyBot/1.0 (+https://github.com/kenaigogo-lang/PersonalNotify)' },
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!res.ok) {
+    console.warn(`[expo] Google News HTTP ${res.status}`);
+    return { byArtist, stats };
+  }
+  const items = parseGoogleNewsRss(await res.text());
+  stats.newsItems = items.length;
+
+  const targets = idols.map((a) => ({ id: a.id, name: a.name, aliases: a.aliases }));
+  const artistById = new Map(idols.map((a) => [a.id, a]));
+
+  for (const item of items) {
+    if (!isRecentArticle(item.pubDate, nowMs)) continue;
+    stats.recentItems++;
+    const text = `${item.title} ${item.description || ''}`;
+    for (const m of findArtistMentions(text, targets)) {
+      const artist = artistById.get(m.artistId);
+      if (!artist || isExcludedByArtistKeywords(text, artist.excludeKeywords)) continue;
+      const list = byArtist.get(artist.id) || [];
+      list.push({
+        // 跟一般搜尋用同一種編號，同一篇報導不會重複送 Gemini
+        hash: `gn_${simpleStableHash(`${artist.id}|${item.title.toLowerCase()}`)}`,
+        artistId: artist.id,
+        artistName: artist.name,
+        source: 'expo_lineup',
+        title: item.title,
+        url: item.link,
+        publishedAt: item.pubDate,
+        snippet: `展覽名單相關報導：${m.excerpt}`,
+      });
+      byArtist.set(artist.id, list);
+      stats.mentions++;
+    }
+  }
+
+  return { byArtist, stats };
 };
