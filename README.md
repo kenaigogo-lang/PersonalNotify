@@ -9,6 +9,7 @@
 - **LINE Messaging API 推播與配額保護**：
   - 設定頁一鍵發送「LINE 測試推播卡片」（`/api/line-test`）。
   - 三平台遊戲特價自動彙整成單一 Flex Carousel 卡片（最多 10 款只消耗 1 則免費額度），內建每月 200 則免費額度保護閥（達 170 則自動切換高優先模式）。
+  - 卡片上有「不再通知這款」「停止提醒這場」按鈕，在 LINE 直接按就會把遊戲靜音或停止活動提醒，並回覆一則可「復原」的確認訊息（`/api/line-webhook`，回覆不計入推播額度）。
 - **Steam 私人帳號匯入＋IsThereAnyDeal 史低判斷**：
   - Steam 檔案可全程維持「私人」，透過「🔒 Steam 私人帳號匯入」貼上 `store.steampowered.com/dynamicstore/userdata/` JSON 一鍵同步已擁有庫＋願望清單。
   - 透過 IsThereAnyDeal API 取得台灣區即時折扣與精準「歷史最低價（史低）」。
@@ -51,6 +52,17 @@
 | `STEAM_ID` | 你的 17 碼 Steam ID64（檔案遊戲詳情需設公開） |
 | `ITAD_API_KEY` | IsThereAnyDeal API Key（免費申請於 `isthereanydeal.com/apps/`，開啟精準史低判斷） |
 | `APP_BASE_URL` | 你的 Vercel 網址（例如 `https://personalnotify.vercel.app`），會附在 LINE 卡片按鈕上 |
+
+### LINE「不再通知」按鈕設定
+
+1. Vercel 專案 → **Settings → Environment Variables** 新增：
+   - `LINE_CHANNEL_SECRET`：LINE Developers Console → 你的 Messaging API channel → **Basic settings → Channel secret**
+   - `FIREBASE_SERVICE_ACCOUNT_JSON`：跟 GitHub Secret 同一份服務帳戶 JSON
+   - （`LINE_USER_ID`、`LINE_CHANNEL_ACCESS_TOKEN`、`ALLOWED_UIDS` 沿用既有設定；`ALLOWED_UIDS` 只有一個 UID 時就是要改的帳號，也可另外設 `TARGET_FIREBASE_UID`）
+2. 重新部署後，到 LINE Developers Console → **Messaging API → Webhook settings**：
+   - Webhook URL 填 `https://<你的 Vercel 網址>/api/line-webhook`，按 **Verify** 應顯示成功
+   - 打開 **Use webhook**
+3. 只有 `LINE_USER_ID` 本人按的按鈕會生效；簽章不符的請求一律回 401。
 
 ### 3. cron-job.org 排程設定
 
