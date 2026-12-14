@@ -120,3 +120,24 @@ describe('buildEventRemindersFlex', () => {
     expect(mixed.altText).toContain('2 筆活動提醒');
   });
 });
+
+describe('不再通知按鈕', () => {
+  const postbacks = (bubble: any) =>
+    (bubble.footer?.contents || []).filter((b: any) => b.action?.type === 'postback').map((b: any) => b.action);
+
+  it('puts a mute button on every game card with that wishlist id', () => {
+    const msg = buildGameDigestFlex([sampleDeal(0), sampleDeal(1)]);
+    const bubbles = (msg.contents as any).contents;
+    expect(postbacks(bubbles[0])).toEqual([
+      expect.objectContaining({ label: '不再通知這款', data: 'pn1&a=mute_game&id=deal_0' }),
+    ]);
+    expect(postbacks(bubbles[1])[0].data).toBe('pn1&a=mute_game&id=deal_1');
+  });
+
+  it('puts a stop-reminder button on new-event and reminder cards', () => {
+    const newEv = buildEventsNewFlex([sampleEvent]);
+    expect(postbacks(newEv.contents)[0]).toMatchObject({ label: '停止提醒這場', data: 'pn1&a=stop_event&id=ev_1' });
+    const reminder = buildEventRemindersFlex([{ event: sampleEvent, kind: 'before_1h' }]);
+    expect(postbacks(reminder.contents)[0].data).toBe('pn1&a=stop_event&id=ev_1');
+  });
+});

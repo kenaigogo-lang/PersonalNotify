@@ -1,5 +1,6 @@
 import type { DealCardItem, EventReminderKind, EventType, TrackedEvent } from './types.js';
 import { PLATFORM_LABEL } from './types.js';
+import { buildFeedbackButton } from './line-feedback.js';
 
 export interface LineFlexMessage {
   type: 'flex';
@@ -240,6 +241,14 @@ export const buildDealBubble = (deal: DealCardItem, appBaseUrl?: string): Record
       },
     });
   }
+
+  // 直接在 LINE 按「不再通知」就把這款遊戲靜音（同網站願望清單的「靜音」）
+  const muteButton = buildFeedbackButton(
+    { action: 'mute_game', id: deal.id },
+    '不再通知這款',
+    `不再通知：${deal.title.slice(0, 60)}`
+  );
+  if (muteButton) footerContents.push(muteButton);
 
   const bubble: Record<string, unknown> = {
     type: 'bubble',
@@ -507,6 +516,14 @@ const buildEventBubble = (
       },
     });
   }
+
+  // 直接在 LINE 按「停止提醒」（同網站藝人頁活動的「停止提醒」）
+  const stopButton = buildFeedbackButton(
+    { action: 'stop_event', id: event.id },
+    '停止提醒這場',
+    `停止提醒：${event.title.slice(0, 60)}`
+  );
+  if (stopButton) footerContents.push(stopButton);
 
   const bubble: Record<string, unknown> = {
     type: 'bubble',
