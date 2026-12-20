@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "firebase": "^11.1.0",
+    "firebase-admin": "^13.0.2",
     "jose": "^6.0.10",
     "nes.css": "^2.3.0",
     "psn-api": "^2.18.1",
@@ -26,7 +27,6 @@
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
-    "firebase-admin": "^13.0.2",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "vite": "^5.4.11",
